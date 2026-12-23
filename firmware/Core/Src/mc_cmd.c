@@ -24,6 +24,7 @@
 #include "main.h"
 #include "mc.h"
 #include "mc_wifi.h"
+#include "enc_abs.h"
 #include <string.h>
 
 /* --- Журнал последних принятых строк: диагностика «кто шлёт RV».
@@ -161,6 +162,13 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     if (!mc_inverter_on) mc_enc_src_set((buf[2] == '1') ? 1u : 0u);
     return;
   }
+  /* AZ<raw>, AS<span> — калибровка абсолютного энкодера MT6701 (enc_abs):
+     raw_zero (отсчёты N−P при угле 0°) и raw_span (отсчёты на оборот 360°).
+     Во Flash не пишутся: после перезагрузки — номинальные 0 / 2264. */
+  if (match(buf, len, "AZ", 2) && parse_u32(buf, len, 2, &v))
+  { enc_abs_set_zero(v); return; }
+  if (match(buf, len, "AS", 2) && parse_u32(buf, len, 2, &v))
+  { enc_abs_set_span(v); return; }
   /* FT — выдать быстрый след срыва (32 отсчёта по ~2.2 мс), кадр ft. */
   if (match(buf, len, "FT", 2)) { mc_fast_dump_req = 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */

@@ -645,6 +645,7 @@ volatile uint8_t  enc_prot_enable = 1;   /* EP — защита энкодера
 volatile uint8_t  enc_src = 0u;          /* EA: 0 = импульсный PB5, 1 = абсолютный MT6701 */
 volatile uint8_t  enc_spd_flt_reset = 0u;/* сброс фильтров скорости при смене EA */
 static uint32_t   abs_bad_since = 0u;    /* время начала невалидного сигнала EA1  */
+static uint32_t   proc_max_cyc = 0u;     /* макс. циклов DWT на process_block     */
 volatile uint32_t arm_delay_ms = 3000;   /* AD — авторазблокировка после старта */
 static uint8_t   arm_auto_done = 0;
 volatile uint8_t  inverter_sw = 0;
@@ -2571,7 +2572,7 @@ static void telemetry(void)
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
       "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
-      "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u}\r\n",
+      "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -2619,7 +2620,8 @@ static void telemetry(void)
       (long)enc_abs_angle_d10(), (long)enc_abs_rpm(), (long)enc_abs_rev(),
       (unsigned)enc_abs_ok(), (long)enc_abs_raw(), (unsigned long)enc_abs_age_ms(),
       (unsigned long)enc_abs_move_age_ms(), (int)enc_abs_min(), (int)enc_abs_max(),
-      (unsigned)enc_src);
+      (unsigned)enc_src, (unsigned long)mc_stack_used(),
+      (unsigned long)(proc_max_cyc / 72u));
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
     if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;
@@ -2806,7 +2808,13 @@ void mc_task(void)
     uint32_t now_us = mc_us();
     uint32_t dt_us = BLOCK_DT_US;
 
+    /* Время process_block по счётчику циклов DWT (72 МГц) — телеметрия pblk, мкс. */
+    const uint32_t cyc0 = DWT->CYCCNT;
     process_block(blk);
+    {
+      const uint32_t dtc = DWT->CYCCNT - cyc0;
+      if (dtc > proc_max_cyc) proc_max_cyc = dtc;
+    }
     button_task();
 
   /* --- стоп ручкой в ноль: до speed_and_limits(), чтобы сброс/подавление
@@ -3353,6 +3361,10 @@ void mc_usb_cmd_poll(void)
 void mc_init(void)
 {
   stack_mark();     /* первым делом: дальше стек только растёт */
+  /* DWT cycle counter — замер времени process_block (телеметрия pblk, мкс). */
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CYCCNT = 0u;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   /* Конфиг лежит в последней странице 128-КБ области. На настоящем
      F103C8 (64 КБ) такой страницы нет — обращения к ней дают HardFault.
      Размер flash — системный регистр 0x1FFFF7E0 (КБ). */

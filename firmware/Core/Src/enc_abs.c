@@ -104,6 +104,27 @@ void enc_abs_reset(void)
   for (uint16_t i = 0; i < ABS_COARSE_N; i++) ring_coarse[i] = 0u;
 }
 
+/* Калибровка с терминала/панели (команды AZ/AS, см. mc_cmd.c):
+   raw_zero — raw при угле 0° (минимум пилы), raw_span — raw на оборот (360°).
+   После изменения — сброс развёртки/колец (amin/amax начинают копиться заново). */
+void enc_abs_set_zero(int32_t v)
+{
+  if (v >= 0 && v <= 4095)
+  {
+    raw_zero = v;
+    enc_abs_reset();
+  }
+}
+
+void enc_abs_set_span(int32_t v)
+{
+  if (v >= 500 && v <= 4095)
+  {
+    raw_span = v;
+    enc_abs_reset();
+  }
+}
+
 void enc_abs_update(int32_t raw)
 {
   const uint32_t now = mc_us();

@@ -21,6 +21,8 @@
 #include <stdint.h>
 
 void     enc_abs_reset(void);               /* полный сброс состояния (смена EA) */
+void     enc_abs_set_zero(int32_t v);       /* AZ<raw>: raw при угле 0°         */
+void     enc_abs_set_span(int32_t v);       /* AS<raw>: raw на оборот (360°)    */
 void     enc_abs_update(int32_t raw);       /* из process_block, каждые 273 мкс */
 int32_t  enc_abs_rpm(void);                 /* об/мин со знаком (направление)  */
 int32_t  enc_abs_rpm_abs(void);             /* |об/мин| — для контура и защит  */
