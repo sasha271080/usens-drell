@@ -1,0 +1,194 @@
+/**
+  ******************************************************************************
+  * @file    enc_abs.c
+  * @brief   Абсолютный магнитный энкодер MT6701 (аналоговая пила 0..360°)
+  *          через AMC1311: угол, развёртка, обороты, скорость.
+  ******************************************************************************
+  */
+
+#include "enc_abs.h"
+#include "mc.h"
+
+/* ==========================================================================
+ *  НАСТРОЙКИ
+ *
+ *  raw — усреднённая за полублок АЦП (273 мкс) разность ADC1_IN9 − ADC1_IN8
+ *  (VOUTN − VOUTP: на этой плате плюс на входе AMC1311 даёт N > P).
+ *  Номинал: 0…1.824 В входа → ≈0…2264 отсчёта (1.824/3.3 · 4096).
+ *  Точные zero/span уточняются по amin/amax на железе; в контур модуль
+ *  идёт только после переключения enc_src=1 (EA1).
+ * ========================================================================== */
+
+#define ABS_RAW_ZERO_NOM    0
+#define ABS_RAW_SPAN_NOM    2264
+
+/* Допуск у краёв пилы (шум у нуля и максимума), отсчёты. */
+#define ABS_EDGE_MARGIN     64
+
+/* Глитч: скачок угла за блок больше 20° (на 6000 об/мин шаг 9.8°).
+   20° в Q16 = 20·65536/360 = 3641. */
+#define ABS_GLITCH_Q16      3641
+#define ABS_GLITCH_SKIP     8u     /* подряд глитчей — ресинхронизация */
+
+/* Движение: сдвиг позиции на 3 отсчёта (≈0.48° = 87 Q16). */
+#define ABS_MOVE_Q16        87
+
+/* Окна скорости: кольцо из N позиций даёт N−1 интервалов по 273 мкс.
+   Мелкое окно: 31·273 = 8463 мкс (выше 400 об/мин);
+   длинное: 31·12·273 = 101 556 мкс (ниже 400 об/мин, шаг 12 блоков). */
+#define ABS_FINE_N          32u
+#define ABS_COARSE_N        32u
+#define ABS_COARSE_STRIDE   12u
+#define ABS_FINE_MIN_RPM    400
+
+static int32_t  raw_zero = ABS_RAW_ZERO_NOM;
+static int32_t  raw_span = ABS_RAW_SPAN_NOM;
+
+static int32_t  last_raw  = 0;
+static int32_t  raw_min   = 0, raw_max = 0;
+static uint8_t  mm_ok     = 0u;
+static uint8_t  ok        = 0u;
+static uint8_t  have_first = 0u;
+static uint8_t  skip_cnt  = 0u;
+
+static uint16_t angle_prev = 0u;   /* предыдущий угол Q16 (для развёртки) */
+static int32_t  angle_q16  = 0;    /* текущий угол Q16 (0..65535)          */
+static int32_t  pos_q16    = 0;    /* накопленная позиция Q16 (перенос ок) */
+static int32_t  rev_cnt    = 0;    /* целые обороты (по пересечению пилы)  */
+static int32_t  rpm_val    = 0;    /* скорость со знаком, об/мин           */
+
+static uint32_t last_valid_us = 0u;   /* последний годный замер          */
+static uint32_t last_move_us  = 0u;   /* последнее движение              */
+static int32_t  move_pos_q16  = 0;
+
+static uint32_t ring_fine[ABS_FINE_N];
+static uint8_t  fine_idx = 0u, fine_fill = 0u;
+static uint32_t ring_coarse[ABS_COARSE_N];
+static uint8_t  coarse_idx = 0u, coarse_fill = 0u, coarse_div = 0u;
+
+void enc_abs_update(int32_t raw)
+{
+  const uint32_t now = mc_us();
+  last_raw = raw;
+
+  if (!mm_ok)
+  {
+    raw_min = raw;
+    raw_max = raw;
+    mm_ok = 1u;
+  }
+  else
+  {
+    if (raw < raw_min) raw_min = raw;
+    if (raw > raw_max) raw_max = raw;
+  }
+
+  const uint8_t in_range =
+      (raw >= (raw_zero - ABS_EDGE_MARGIN)) &&
+      (raw <= (raw_zero + raw_span + ABS_EDGE_MARGIN)) ? 1u : 0u;
+  ok = in_range;
+
+  if (in_range)
+  {
+    last_valid_us = now;
+
+    int32_t a = (int32_t)(((int64_t)(raw - raw_zero) * 65536LL) / (int64_t)raw_span);
+    if (a < 0) a = 0;
+    if (a > 65535) a = 65535;
+    angle_q16 = a;
+
+    if (!have_first)
+    {
+      have_first = 1u;
+      angle_prev = (uint16_t)a;
+      last_move_us = now;
+      move_pos_q16 = 0;
+    }
+    else
+    {
+      int32_t d = a - (int32_t)angle_prev;
+      if (d < -32768) d += 65536;
+      else if (d > 32767) d -= 65536;
+
+      if (d <= ABS_GLITCH_Q16 && d >= -ABS_GLITCH_Q16)
+      {
+        const uint16_t ap = angle_prev;
+        if (ap > 49152u && (uint32_t)a < 16384u) rev_cnt++;
+        else if (ap < 16384u && (uint32_t)a > 49152u) rev_cnt--;
+        angle_prev = (uint16_t)a;
+        skip_cnt = 0u;
+        pos_q16 += d;
+
+        const int32_t dm = pos_q16 - move_pos_q16;
+        if (dm > ABS_MOVE_Q16 || dm < -ABS_MOVE_Q16)
+        {
+          last_move_us = now;
+          move_pos_q16 = pos_q16;
+        }
+      }
+      else
+      {
+        /* выброс: пропускаем; после серии — подстраиваем опору */
+        if (++skip_cnt >= ABS_GLITCH_SKIP)
+        {
+          angle_prev = (uint16_t)a;
+          skip_cnt = 0u;
+        }
+      }
+    }
+  }
+
+  /* --- кольца позиций: обновляем всегда, чтобы окно было готово ---------- */
+  ring_fine[fine_idx] = (uint32_t)pos_q16;
+  fine_idx = (uint8_t)((fine_idx + 1u) % ABS_FINE_N);
+  if (fine_fill < ABS_FINE_N) fine_fill++;
+
+  coarse_div++;
+  if (coarse_div >= ABS_COARSE_STRIDE)
+  {
+    coarse_div = 0u;
+    ring_coarse[coarse_idx] = (uint32_t)pos_q16;
+    coarse_idx = (uint8_t)((coarse_idx + 1u) % ABS_COARSE_N);
+    if (coarse_fill < ABS_COARSE_N) coarse_fill++;
+  }
+
+  /* --- скорость: Δпозиция/Δt по скользящему окну -------------------------- */
+  if (in_range)
+  {
+    const int32_t rpm_old_abs = (rpm_val < 0) ? -rpm_val : rpm_val;
+    int32_t rpm_new = rpm_val;
+
+    if (rpm_old_abs >= ABS_FINE_MIN_RPM)
+    {
+      if (fine_fill >= ABS_FINE_N)
+      {
+        const int32_t diff = (int32_t)((uint32_t)pos_q16 - ring_fine[fine_idx]);
+        const int64_t den = 65536LL * (int64_t)((ABS_FINE_N - 1u) * BLOCK_DT_US);
+        rpm_new = (int32_t)(((int64_t)diff * 60000000LL) / den);
+      }
+    }
+    else if (coarse_fill >= ABS_COARSE_N)
+    {
+      const int32_t diff = (int32_t)((uint32_t)pos_q16 - ring_coarse[coarse_idx]);
+      const int64_t den = 65536LL *
+          (int64_t)((ABS_COARSE_N - 1u) * ABS_COARSE_STRIDE * BLOCK_DT_US);
+      rpm_new = (int32_t)(((int64_t)diff * 60000000LL) / den);
+    }
+    rpm_val = rpm_new;
+  }
+  else
+  {
+    rpm_val = 0;
+  }
+}
+
+int32_t  enc_abs_rpm(void)        { return rpm_val; }
+int32_t  enc_abs_rpm_abs(void)    { return (rpm_val < 0) ? -rpm_val : rpm_val; }
+int32_t  enc_abs_angle_d10(void)  { return (int32_t)(((uint32_t)angle_q16 * 3600u) >> 16); }
+int32_t  enc_abs_rev(void)        { return rev_cnt; }
+int32_t  enc_abs_raw(void)        { return last_raw; }
+int32_t  enc_abs_min(void)        { return raw_min; }
+int32_t  enc_abs_max(void)        { return raw_max; }
+uint32_t enc_abs_age_ms(void)     { return (mc_us() - last_valid_us) / 1000u; }
+uint32_t enc_abs_move_age_ms(void){ return (mc_us() - last_move_us) / 1000u; }
+uint8_t  enc_abs_ok(void)         { return ok; }

@@ -39,15 +39,17 @@
  *  1. КОНСТАНТЫ ЖЕЛЕЗА
  * ========================================================================== */
 
-#define ADC_CH_N        4u
-/* 64 набора по 4 канала = 128 преобразований на полублок = 277 мкс.
-   Датчик напряжения AMC1311 (каналы 5,6) удалён — вернулись к 4 каналам. */
-#define ADC_SETS        64u
+/* 6 каналов: PA0/PA1 (IN0/IN1) — ток, PA2/PA3 (IN2/IN3) — ручки,
+   PB0/PB1 (IN8/IN9) — AMC1311 (VOUTP/VOUTN), вход абсолютного энкодера. */
+#define ADC_CH_N        6u
+/* 42 набора по 6 каналов = 252 преобразования на буфер (504 байта),
+   полублок = 21 набор = 126 преобразований = 273 мкс. */
+#define ADC_SETS        42u
 #define ADC_BUF_LEN     (ADC_SETS * ADC_CH_N)
 #define ADC_HALF_SETS   (ADC_SETS / 2u)
 #define ADC_FULL        4095
 
-#define BLOCK_DT_US     277u    /* полубуфер: 32 набора x 4 канала x 26 тактов / 12 МГц */
+#define BLOCK_DT_US     273u    /* полублок: 21 набор x 6 каналов x 26 тактов / 12 МГц */
 
 #define PWM_ARR         2400u   /* 30 кГц при 72 МГц */
 #define PWM_MAX         900     /* промилле: 90 % максимального заполнения */
@@ -88,13 +90,15 @@
 /* ==========================================================================
  *  2. ТЕМП РАБОТЫ КОНТУРОВ
  *    - контур тока и защиты      : каждый тик, ~3.6 кГц
- *    - контур скорости           : каждый speed_loop_div-й тик, ~225 Гц
+ *    - контур скорости           : каждый speed_loop_div-й тик (SL, рабочее 2 → 554 мкс ≈ 1.8 кГц)
  *    - рампа уставки и soft-start: строго 40 мс (SS/RU/RD)
  *    - телеметрия                : 100 мс
  * ========================================================================== */
+/* Не используется: фактический делитель — переменная speed_loop_div (SL,
+   инициализируется в mc.c значением 2; команда SL меняет 1..32). */
 #define SPEED_LOOP_DIV      16u
 /* FR<n> — сдвиг фильтра оборотов (1..4), FD<n> — сдвиг фильтра D (1..4),
-   SL<n> — делитель контура скорости (1..32, заводское 16). */
+   SL<n> — делитель контура скорости (1..32, рабочее значение 2). */
 extern volatile uint32_t rpm_filt_shift;
 extern volatile uint32_t derr_filt_shift;
 extern volatile uint32_t speed_loop_div;
@@ -198,6 +202,7 @@ extern volatile uint8_t  thermal_enable;
 extern volatile uint8_t  max_enable;
 extern volatile uint8_t  hw_enable;     /* аппаратная защита BKIN */
 extern volatile uint8_t  enc_prot_enable;  /* EP — защита энкодера TRIP_ENC разрешена */
+extern volatile uint8_t  enc_src;          /* EA: 0 = импульсный PB5, 1 = абсолютный MT6701 */
 extern volatile uint32_t arm_delay_ms;   /* AD — авторазблокировка после старта, мс */
 extern volatile uint8_t  inverter_sw;
 extern volatile uint8_t  mc_armed;      /* UL — выход разрешён после старта */

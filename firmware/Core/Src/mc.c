@@ -22,6 +22,7 @@
 #include "main.h"
 #include "mc.h"
 #include "mc_wifi.h"
+#include "enc_abs.h"
 #include "usbd_cdc_if.h"
 #include <string.h>
 #include <stdio.h>
@@ -30,7 +31,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc11"
+#define MCU_FW "drell1"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -274,6 +275,7 @@ static void enc_push_period(uint32_t d, uint32_t now)
 
 void mc_enc_edge(void)
 {
+  if (enc_src) return;      /* EA1: абсолютный MT6701; фронты PB5 не учитываем */
   uint32_t now = mc_us();
 
 #if ENC_USE_CENTER
@@ -640,6 +642,7 @@ volatile uint8_t  thermal_enable = 1;   /* I²t — включён по умол
 volatile uint8_t  max_enable     = 1;   /* быстрый пик — включён по умолчанию */
 volatile uint8_t  hw_enable = 1;   /* HW — аппаратная защита BKIN разрешена */
 volatile uint8_t  enc_prot_enable = 1;   /* EP — защита энкодера (TRIP_ENC) разрешена */
+volatile uint8_t  enc_src = 0u;          /* EA: 0 = импульсный PB5, 1 = абсолютный MT6701 */
 volatile uint32_t arm_delay_ms = 3000;   /* AD — авторазблокировка после старта */
 static uint8_t   arm_auto_done = 0;
 volatile uint8_t  inverter_sw = 0;
@@ -1299,7 +1302,7 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
 /* ==========================================================================
  *  ВНУТРЕННИЙ КОНТУР: ТОК -> ШИМ
  *
- *  ПИ-регулятор на каждом блоке АЦП (~3.6 кГц, шаг 277 мкс). Именно он делает пусковой ток
+ *  ПИ-регулятор на каждом блоке АЦП (~3.6 кГц, шаг 273 мкс). Именно он делает пусковой ток
  *  безопасным по построению: сколько бы ни просил контур скорости, ШИМ
  *  поднимается ровно до того уровня, при котором ток равен уставке.
  * ========================================================================== */
@@ -1307,7 +1310,7 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
    ключ закрылся немедленно (≈0.15 А при 834 отсчёта на ампер). */
 #define I_CUT_CNT   125
 
-/* Ограничение нарастания уставки тока: 170 отсчётов за БЛОК АЦП (277 мкс),
+/* Ограничение нарастания уставки тока: 170 отсчётов за БЛОК АЦП (273 мкс),
    то есть 0.204 А за блок — около 0.74 А/мс при 834 отсчётах на ампер.
    Скачок с 0.6 до 2.25 А растягивается примерно на 2.3 мс, одиночный сбой
    энкодера защиту выбить не успевает. Применяется на КАЖДОМ блоке, а не
@@ -1821,6 +1824,7 @@ static void process_block(const volatile uint16_t *buf)
   int32_t dc = 0;
   uint32_t pot_sum = 0, cl_sum = 0;
   int32_t peak_raw = 0;
+  int32_t abs_sum = 0;                 /* AMC1311: N − P (абсолютный энкодер) */
 
   for (uint32_t k = 0; k < n; k++)
   {
@@ -1832,6 +1836,9 @@ static void process_block(const volatile uint16_t *buf)
     sum_sq += (int64_t)d * d;
     pot_sum += buf[k * s + 2];
     cl_sum  += buf[k * s + 3];
+    /* Каналы 4/5 (IN8/IN9, PB0/PB1): VOUTP/VOUTN AMC1311. На этой плате
+       полярность N − P: плюс на входе AMC1311 даёт положительный raw. */
+    abs_sum += (int32_t)buf[k * s + 5] - (int32_t)buf[k * s + 4];
 
     int32_t ad = (d < 0) ? -d : d;
     if (ad > peak_raw) peak_raw = ad;
@@ -1840,6 +1847,10 @@ static void process_block(const volatile uint16_t *buf)
   dc /= (int32_t)n;
   mc_pot_raw = pot_sum / n;
   uint32_t cl_raw = cl_sum / n;
+
+  /* Абсолютный энкодер MT6701: обновляем угол/обороты/скорость каждый
+     полублок (273 мкс). В контур идёт только при enc_src=1 (EA1). */
+  enc_abs_update(abs_sum / (int32_t)n);
 
   /* Фильтр тока в фикспойнте: без мёртвой зоны на малых значениях */
   i_filt_fx = lp_fx(i_filt_fx, dc, 1);
@@ -1927,9 +1938,10 @@ typedef char loop_trace_size_check[(sizeof(LoopTrace_t) == 16u) ? 1 : -1];
 
 static void speed_and_limits(uint32_t dt_us)
 {
-  int32_t rpm_enc = enc_read_rpm();
-  /* --- Источник скорости: только энкодер (SP0) -------------------------
-     Оценщик/модель удалены — контур всегда работает по энкодеру. */
+  /* --- Источник скорости (SP0): импульсный PB5 или абсолютный MT6701 -----
+     Оценщик/модель удалены — контур работает только по энкодеру.
+     enc_src=0 — импульсный энкодер (enc_read_rpm), 1 — абсолютный (EA1). */
+  int32_t rpm_enc = enc_src ? enc_abs_rpm_abs() : enc_read_rpm();
   static int32_t rpm_enc_fx = 0;
   int32_t rpm = rpm_enc;
   uint32_t fsh = rpm_filt_shift >= 1u ? rpm_filt_shift : 1u;
@@ -2016,17 +2028,48 @@ static void speed_and_limits(uint32_t dt_us)
          перегруз. */
   {
     int32_t  rpe    = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
-    uint32_t age_ms = (mc_us() - enc_last_us) / 1000u;
     uint8_t pot_stop_inhibit = pot_stopped ||
         (!tq_mode && !rpm_virt_sw && mc_pot_raw < 50u);
     uint8_t  driving = (mc_duty > (uint32_t)(PWM_MAX / 10)) ||
                        (mc_i_ref > (int32_t)(current_limit / 4));
 
-    /* Динамический порог по последнему принятому периоду (enc_last_d):
-       после обрыва он хранит последний нормальный период. */
-    uint32_t last_period_ms = enc_last_d / 1000u;
-    if (last_period_ms < 1u) last_period_ms = 1u;
-    if (last_period_ms > ENC_PERIOD_MAX_MS) last_period_ms = ENC_PERIOD_MAX_MS;
+    /* Для абсолютного MT6701 (EA1) — возраст последнего ДВИЖЕНИЯ угла и
+       период оборота из |rpm|; свежесть сигнала проверяется отдельно
+       (reason=2). Для импульсного — возраст фронта и последний период. */
+    uint32_t age_ms;
+    uint32_t last_period_ms;
+    if (enc_src)
+    {
+      age_ms = enc_abs_move_age_ms();
+      int32_t rp = enc_abs_rpm();
+      if (rp < 0) rp = -rp;
+      last_period_ms = (rp > 1) ? (uint32_t)(60000 / rp) : ENC_PERIOD_MAX_MS;
+      if (last_period_ms < 1u) last_period_ms = 1u;
+      if (last_period_ms > ENC_PERIOD_MAX_MS) last_period_ms = ENC_PERIOD_MAX_MS;
+
+      /* Сигнал вне калиброванного диапазона / fail-safe AMC1311: 100 мс
+         выдержки, только при работающем инверторе. */
+      static uint32_t abs_bad_since = 0u;
+      if (mc_inverter_on && !ol_mode && !enc_abs_ok())
+      {
+        if (abs_bad_since == 0u) abs_bad_since = now;
+        else if ((now - abs_bad_since) > 100u)
+        {
+          enc_reason = 2u;      /* нет корректного сигнала абсолютного энкодера */
+          trip_set(TRIP_ENC);
+        }
+      }
+      else abs_bad_since = 0u;
+    }
+    else
+    {
+      age_ms = (mc_us() - enc_last_us) / 1000u;
+      /* Динамический порог по последнему принятому периоду (enc_last_d):
+         после обрыва он хранит последний нормальный период. */
+      last_period_ms = enc_last_d / 1000u;
+      if (last_period_ms < 1u) last_period_ms = 1u;
+      if (last_period_ms > ENC_PERIOD_MAX_MS) last_period_ms = ENC_PERIOD_MAX_MS;
+    }
     uint32_t dynamic_fault_ms = (last_period_ms * ENC_PERIOD_FACTOR_X10) / 10u;
     if (dynamic_fault_ms < ENC_FAULT_MS) dynamic_fault_ms = ENC_FAULT_MS;
 
@@ -2501,7 +2544,9 @@ static void telemetry(void)
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,\"hff\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
-      "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld}\r\n",
+      "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
+      "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
+      "\"amov\":%lu,\"amin\":%d,\"amax\":%d}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -2545,7 +2590,10 @@ static void telemetry(void)
       (unsigned)hw_cnt, (unsigned)hw_false_cnt,
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW, mc_cmd_last(),
       (long)sp_want, (long)sp_integral_fx,
-      (long)sp_want_pid, (long)sp_ff);
+      (long)sp_want_pid, (long)sp_ff,
+      (long)enc_abs_angle_d10(), (long)enc_abs_rpm(), (long)enc_abs_rev(),
+      (unsigned)enc_abs_ok(), (long)enc_abs_raw(), (unsigned long)enc_abs_age_ms(),
+      (unsigned long)enc_abs_move_age_ms(), (int)enc_abs_min(), (int)enc_abs_max());
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
     if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;
@@ -2592,11 +2640,11 @@ static void telemetry(void)
     uint8_t *b = txbuf[txsel];             /* двойной буфер */
     txsel ^= 1u;
 
-    /* dt на канал: 4 канала x (13.5+12.5) циклов при ADCCLK 12 МГц ≈ 9 мкс.
+    /* dt на канал: 6 каналов × (13.5+12.5) циклов при ADCCLK 12 МГц ≈ 13 мкс.
        В исходнике стояло 23 — ось времени в осциллографе на ПК врала. */
     int len = snprintf((char *)b, 128,
       "O,0,%u,%u,%ld,%lu,%lu,%lu,%ld,%ld,%u;",
-      (unsigned)ADC_HALF_SETS, 9u,
+      (unsigned)ADC_HALF_SETS, 13u,
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_peak,
       (unsigned long)mc_pot_raw, (long)mc_rpm_meas, (long)mc_rpm_set,
       (unsigned)(mc_trip != TRIP_NONE));
@@ -3012,9 +3060,9 @@ void mc_task(void)
          такте остались только slew и контур тока. */
       if (slow_tick)
       {
-        /* ВНИМАНИЕ: здесь dt_us — БЫСТРЫЙ шаг (BLOCK_DT_US = 277 мкс), потому
+        /* ВНИМАНИЕ: здесь dt_us — БЫСТРЫЙ шаг (BLOCK_DT_US = 273 мкс), потому
            что это mc_task, а не speed_and_limits. Умножение на div даёт
-           реальный интервал между вызовами контура (4432 мкс при SL=16).
+           реальный интервал между вызовами контура (546 мкс при SL=2).
            Второй раз не масштабировать: внутри speed_loop() шаг идёт в
            интегратор как есть, isc при SP_INT_EQ_DIV=0 равен 1. */
         sp_want_pid = speed_loop(mc_rpm_set, mc_rpm_meas, i_max,
