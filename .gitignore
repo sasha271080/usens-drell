@@ -1,0 +1,8 @@
+﻿firmware/Debug/
+*.o
+*.elf
+*.list
+*.map
+__pycache__/
+*.bak*
+
