@@ -68,6 +68,17 @@ static uint32_t rev_raw    = 0u;   /* обороты: беззнаковый с�
                                       приводится через (int32_t)rev_raw        */
 static int32_t  rpm_val    = 0;    /* скорость со знаком, об/мин               */
 
+/* Диагностика для разбора недосчёта arev/калибровки (копятся до enc_abs_reset):
+   agl — отклонённые шаги |d| > ABS_GLITCH_Q16; ars — ресинхронизации
+   (skip_cnt >= ABS_GLITCH_SKIP); arc — принятые переходы границы 0/360 (rev ±);
+   amd — максимальный |d| шага в Q16 (геттер отдаёт 0.1°); anr — отсчёты вне
+   in_range. */
+static uint32_t glitch_cnt  = 0u;
+static uint32_t resync_cnt  = 0u;
+static uint32_t cross_cnt   = 0u;
+static uint32_t maxstep_q16 = 0u;
+static uint32_t norange_cnt = 0u;
+
 static uint32_t last_valid_us = 0u;   /* последний годный замер          */
 static uint32_t last_move_us  = 0u;   /* последнее движение              */
 static uint32_t move_pos_q16  = 0u;
@@ -83,6 +94,11 @@ void enc_abs_reset(void)
   ok = 0u;
   have_first = 0u;
   skip_cnt = 0u;
+  glitch_cnt = 0u;
+  resync_cnt = 0u;
+  cross_cnt = 0u;
+  maxstep_q16 = 0u;
+  norange_cnt = 0u;
   use_fine = 0u;
   angle_prev = 0u;
   angle_q16 = 0;
@@ -146,6 +162,7 @@ void enc_abs_update(int32_t raw)
       (raw >= (raw_zero - ABS_EDGE_MARGIN)) &&
       (raw <= (raw_zero + raw_span + ABS_EDGE_MARGIN)) ? 1u : 0u;
   ok = in_range;
+  if (!in_range) norange_cnt++;
 
   if (in_range)
   {
@@ -169,11 +186,16 @@ void enc_abs_update(int32_t raw)
       if (d < -32768) d += 65536;
       else if (d > 32767) d -= 65536;
 
+      {
+        const int32_t ad = (d < 0) ? -d : d;
+        if ((uint32_t)ad > maxstep_q16) maxstep_q16 = (uint32_t)ad;
+      }
+
       if (d <= ABS_GLITCH_Q16 && d >= -ABS_GLITCH_Q16)
       {
         const uint16_t ap = angle_prev;
-        if (ap > 49152u && (uint32_t)a < 16384u) rev_raw++;      /* +1 оборот */
-        else if (ap < 16384u && (uint32_t)a > 49152u) rev_raw--; /* −1 оборот */
+        if (ap > 49152u && (uint32_t)a < 16384u) { rev_raw++; cross_cnt++; }      /* +1 оборот */
+        else if (ap < 16384u && (uint32_t)a > 49152u) { rev_raw--; cross_cnt++; } /* −1 оборот */
         angle_prev = (uint16_t)a;
         skip_cnt = 0u;
         pos_q16 += (uint32_t)d;      /* беззнаковая арифметика с переносом */
@@ -188,10 +210,12 @@ void enc_abs_update(int32_t raw)
       else
       {
         /* выброс: пропускаем; после серии — подстраиваем опору */
+        glitch_cnt++;
         if (++skip_cnt >= ABS_GLITCH_SKIP)
         {
           angle_prev = (uint16_t)a;
           skip_cnt = 0u;
+          resync_cnt++;
         }
       }
     }
@@ -268,3 +292,8 @@ int32_t  enc_abs_max(void)         { return raw_max; }
 uint32_t enc_abs_age_ms(void)      { return (mc_us() - last_valid_us) / 1000u; }
 uint32_t enc_abs_move_age_ms(void) { return (mc_us() - last_move_us) / 1000u; }
 uint8_t  enc_abs_ok(void)          { return ok; }
+uint32_t enc_abs_glitch_cnt(void)  { return glitch_cnt; }
+uint32_t enc_abs_resync_cnt(void)  { return resync_cnt; }
+uint32_t enc_abs_cross_cnt(void)   { return cross_cnt; }
+uint32_t enc_abs_maxstep_d10(void) { return (uint32_t)(((uint64_t)maxstep_q16 * 3600u) >> 16); }
+uint32_t enc_abs_norange_cnt(void) { return norange_cnt; }

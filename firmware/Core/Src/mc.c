@@ -2572,7 +2572,8 @@ static void telemetry(void)
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
       "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
-      "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu}\r\n",
+      "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
+      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -2621,7 +2622,10 @@ static void telemetry(void)
       (unsigned)enc_abs_ok(), (long)enc_abs_raw(), (unsigned long)enc_abs_age_ms(),
       (unsigned long)enc_abs_move_age_ms(), (int)enc_abs_min(), (int)enc_abs_max(),
       (unsigned)enc_src, (unsigned long)mc_stack_used(),
-      (unsigned long)(proc_max_cyc / 72u));
+      (unsigned long)(proc_max_cyc / 72u),
+      (unsigned long)enc_abs_glitch_cnt(), (unsigned long)enc_abs_resync_cnt(),
+      (unsigned long)enc_abs_cross_cnt(), (unsigned long)enc_abs_maxstep_d10(),
+      (unsigned long)enc_abs_norange_cnt());
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
     if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;
