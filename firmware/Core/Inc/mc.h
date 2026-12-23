@@ -287,6 +287,7 @@ extern volatile uint32_t last_cmd_ms;
 void     mc_init(void);
 void     mc_tim2_overflow(void);
 void     mc_enc_edge(void);
+void     mc_enc_src_set(uint8_t src);      /* EA0/EA1: 0=PB5, 1=MT6701 (на стоянке) */
 void     mc_adc_half(void);
 void     mc_adc_full(void);
 void     mc_task(void);

@@ -34,12 +34,16 @@
 #define ABS_MOVE_Q16        87
 
 /* Окна скорости: кольцо из N позиций даёт N−1 интервалов по 273 мкс.
-   Мелкое окно: 31·273 = 8463 мкс (выше 400 об/мин);
-   длинное: 31·12·273 = 101 556 мкс (ниже 400 об/мин, шаг 12 блоков). */
+   Мелкое окно: 31·273 = 8463 мкс (выше 400–300 об/мин с гистерезисом);
+   длинное: 31·12·273 = 101 556 мкс (низкие обороты, шаг 12 блоков).
+   На старте длинное окно заполняется progressively: от 3 интервалов
+   (9.8 мс) после 4-й записи до полного 101.6 мс. */
 #define ABS_FINE_N          32u
 #define ABS_COARSE_N        32u
 #define ABS_COARSE_STRIDE   12u
-#define ABS_FINE_MIN_RPM    400
+#define ABS_FINE_MIN_RPM    400    /* порог перехода на мелкое окно         */
+#define ABS_FINE_MIN_RPM_LOW 300   /* гистерезис: назад на длинное окно     */
+#define ABS_COARSE_MIN_FILL 4u     /* минимум записей для оценки скорости   */
 
 static int32_t  raw_zero = ABS_RAW_ZERO_NOM;
 static int32_t  raw_span = ABS_RAW_SPAN_NOM;
@@ -50,21 +54,55 @@ static uint8_t  mm_ok     = 0u;
 static uint8_t  ok        = 0u;
 static uint8_t  have_first = 0u;
 static uint8_t  skip_cnt  = 0u;
+static uint8_t  use_fine  = 0u;    /* гистерезис выбора окна скорости */
 
 static uint16_t angle_prev = 0u;   /* предыдущий угол Q16 (для развёртки) */
 static int32_t  angle_q16  = 0;    /* текущий угол Q16 (0..65535)          */
-static int32_t  pos_q16    = 0;    /* накопленная позиция Q16 (перенос ок) */
-static int32_t  rev_cnt    = 0;    /* целые обороты (по пересечению пилы)  */
-static int32_t  rpm_val    = 0;    /* скорость со знаком, об/мин           */
+/* Позиция Q16 — БЕЗЗНАКОВЫЙ счётчик с переносом (обёртка через 2^32 — это
+   штатная работа, а не UB). Знаковые разности считаются как
+   (int32_t)(a − b) — тоже по модулю 2^32. 2^32 Q16 = 65536 оборотов
+   (при 6000 об/мин — ~11 минут между обёртками, для окон < 0.11 с разности
+   всегда малы). */
+static uint32_t pos_q16    = 0u;
+static uint32_t rev_raw    = 0u;   /* обороты: беззнаковый счётчик, к знаковому
+                                      приводится через (int32_t)rev_raw        */
+static int32_t  rpm_val    = 0;    /* скорость со знаком, об/мин               */
 
 static uint32_t last_valid_us = 0u;   /* последний годный замер          */
 static uint32_t last_move_us  = 0u;   /* последнее движение              */
-static int32_t  move_pos_q16  = 0;
+static uint32_t move_pos_q16  = 0u;
 
 static uint32_t ring_fine[ABS_FINE_N];
 static uint8_t  fine_idx = 0u, fine_fill = 0u;
 static uint32_t ring_coarse[ABS_COARSE_N];
 static uint8_t  coarse_idx = 0u, coarse_fill = 0u, coarse_div = 0u;
+
+void enc_abs_reset(void)
+{
+  const uint32_t now = mc_us();
+  ok = 0u;
+  have_first = 0u;
+  skip_cnt = 0u;
+  use_fine = 0u;
+  angle_prev = 0u;
+  angle_q16 = 0;
+  pos_q16 = 0u;
+  rev_raw = 0u;
+  rpm_val = 0;
+  last_valid_us = now;
+  last_move_us = now;
+  move_pos_q16 = 0u;
+  mm_ok = 0u;
+  raw_min = 0;
+  raw_max = 0;
+  fine_idx = 0u;
+  fine_fill = 0u;
+  coarse_idx = 0u;
+  coarse_fill = 0u;
+  coarse_div = 0u;
+  for (uint16_t i = 0; i < ABS_FINE_N; i++) ring_fine[i] = 0u;
+  for (uint16_t i = 0; i < ABS_COARSE_N; i++) ring_coarse[i] = 0u;
+}
 
 void enc_abs_update(int32_t raw)
 {
@@ -102,7 +140,7 @@ void enc_abs_update(int32_t raw)
       have_first = 1u;
       angle_prev = (uint16_t)a;
       last_move_us = now;
-      move_pos_q16 = 0;
+      move_pos_q16 = 0u;
     }
     else
     {
@@ -113,13 +151,13 @@ void enc_abs_update(int32_t raw)
       if (d <= ABS_GLITCH_Q16 && d >= -ABS_GLITCH_Q16)
       {
         const uint16_t ap = angle_prev;
-        if (ap > 49152u && (uint32_t)a < 16384u) rev_cnt++;
-        else if (ap < 16384u && (uint32_t)a > 49152u) rev_cnt--;
+        if (ap > 49152u && (uint32_t)a < 16384u) rev_raw++;      /* +1 оборот */
+        else if (ap < 16384u && (uint32_t)a > 49152u) rev_raw--; /* −1 оборот */
         angle_prev = (uint16_t)a;
         skip_cnt = 0u;
-        pos_q16 += d;
+        pos_q16 += (uint32_t)d;      /* беззнаковая арифметика с переносом */
 
-        const int32_t dm = pos_q16 - move_pos_q16;
+        const int32_t dm = (int32_t)(pos_q16 - move_pos_q16);
         if (dm > ABS_MOVE_Q16 || dm < -ABS_MOVE_Q16)
         {
           last_move_us = now;
@@ -139,7 +177,7 @@ void enc_abs_update(int32_t raw)
   }
 
   /* --- кольца позиций: обновляем всегда, чтобы окно было готово ---------- */
-  ring_fine[fine_idx] = (uint32_t)pos_q16;
+  ring_fine[fine_idx] = pos_q16;
   fine_idx = (uint8_t)((fine_idx + 1u) % ABS_FINE_N);
   if (fine_fill < ABS_FINE_N) fine_fill++;
 
@@ -147,7 +185,7 @@ void enc_abs_update(int32_t raw)
   if (coarse_div >= ABS_COARSE_STRIDE)
   {
     coarse_div = 0u;
-    ring_coarse[coarse_idx] = (uint32_t)pos_q16;
+    ring_coarse[coarse_idx] = pos_q16;
     coarse_idx = (uint8_t)((coarse_idx + 1u) % ABS_COARSE_N);
     if (coarse_fill < ABS_COARSE_N) coarse_fill++;
   }
@@ -156,22 +194,39 @@ void enc_abs_update(int32_t raw)
   if (in_range)
   {
     const int32_t rpm_old_abs = (rpm_val < 0) ? -rpm_val : rpm_val;
-    int32_t rpm_new = rpm_val;
 
-    if (rpm_old_abs >= ABS_FINE_MIN_RPM)
+    /* гистерезис: 400 об/мин вверх на мелкое окно, 300 вниз — на длинное */
+    if (!use_fine)
+    {
+      if (rpm_old_abs >= ABS_FINE_MIN_RPM) use_fine = 1u;
+    }
+    else
+    {
+      if (rpm_old_abs < ABS_FINE_MIN_RPM_LOW) use_fine = 0u;
+    }
+
+    int32_t rpm_new = rpm_val;
+    if (use_fine)
     {
       if (fine_fill >= ABS_FINE_N)
       {
-        const int32_t diff = (int32_t)((uint32_t)pos_q16 - ring_fine[fine_idx]);
+        const int32_t diff = (int32_t)(pos_q16 - ring_fine[fine_idx]);
         const int64_t den = 65536LL * (int64_t)((ABS_FINE_N - 1u) * BLOCK_DT_US);
         rpm_new = (int32_t)(((int64_t)diff * 60000000LL) / den);
       }
     }
-    else if (coarse_fill >= ABS_COARSE_N)
+    else if (coarse_fill >= ABS_COARSE_MIN_FILL)
     {
-      const int32_t diff = (int32_t)((uint32_t)pos_q16 - ring_coarse[coarse_idx]);
-      const int64_t den = 65536LL *
-          (int64_t)((ABS_COARSE_N - 1u) * ABS_COARSE_STRIDE * BLOCK_DT_US);
+      /* Прогрессивное окно на старте: k = fill−1 интервалов (от 3 до 31),
+         затем полное окно 31·12 = 372 блока = 101.6 мс. */
+      const uint8_t k = (uint8_t)(coarse_fill - 1u);
+      uint8_t newest;
+      if (coarse_fill < ABS_COARSE_N) newest = (uint8_t)(coarse_fill - 1u);
+      else newest = (uint8_t)((coarse_idx + ABS_COARSE_N - 1u) % ABS_COARSE_N);
+      const uint8_t head = (uint8_t)((newest + ABS_COARSE_N - k) % ABS_COARSE_N);
+      const int32_t diff = (int32_t)(pos_q16 - ring_coarse[head]);
+      const int64_t den = 65536LL * (int64_t)k *
+                          (int64_t)(ABS_COARSE_STRIDE * BLOCK_DT_US);
       rpm_new = (int32_t)(((int64_t)diff * 60000000LL) / den);
     }
     rpm_val = rpm_new;
@@ -182,13 +237,13 @@ void enc_abs_update(int32_t raw)
   }
 }
 
-int32_t  enc_abs_rpm(void)        { return rpm_val; }
-int32_t  enc_abs_rpm_abs(void)    { return (rpm_val < 0) ? -rpm_val : rpm_val; }
-int32_t  enc_abs_angle_d10(void)  { return (int32_t)(((uint32_t)angle_q16 * 3600u) >> 16); }
-int32_t  enc_abs_rev(void)        { return rev_cnt; }
-int32_t  enc_abs_raw(void)        { return last_raw; }
-int32_t  enc_abs_min(void)        { return raw_min; }
-int32_t  enc_abs_max(void)        { return raw_max; }
-uint32_t enc_abs_age_ms(void)     { return (mc_us() - last_valid_us) / 1000u; }
-uint32_t enc_abs_move_age_ms(void){ return (mc_us() - last_move_us) / 1000u; }
-uint8_t  enc_abs_ok(void)         { return ok; }
+int32_t  enc_abs_rpm(void)         { return rpm_val; }
+int32_t  enc_abs_rpm_abs(void)     { return (rpm_val < 0) ? -rpm_val : rpm_val; }
+int32_t  enc_abs_angle_d10(void)   { return (int32_t)(((uint32_t)angle_q16 * 3600u) >> 16); }
+int32_t  enc_abs_rev(void)         { return (int32_t)rev_raw; }
+int32_t  enc_abs_raw(void)         { return last_raw; }
+int32_t  enc_abs_min(void)         { return raw_min; }
+int32_t  enc_abs_max(void)         { return raw_max; }
+uint32_t enc_abs_age_ms(void)      { return (mc_us() - last_valid_us) / 1000u; }
+uint32_t enc_abs_move_age_ms(void) { return (mc_us() - last_move_us) / 1000u; }
+uint8_t  enc_abs_ok(void)          { return ok; }

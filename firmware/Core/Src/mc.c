@@ -643,6 +643,8 @@ volatile uint8_t  max_enable     = 1;   /* быстрый пик — включ�
 volatile uint8_t  hw_enable = 1;   /* HW — аппаратная защита BKIN разрешена */
 volatile uint8_t  enc_prot_enable = 1;   /* EP — защита энкодера (TRIP_ENC) разрешена */
 volatile uint8_t  enc_src = 0u;          /* EA: 0 = импульсный PB5, 1 = абсолютный MT6701 */
+volatile uint8_t  enc_spd_flt_reset = 0u;/* сброс фильтров скорости при смене EA */
+static uint32_t   abs_bad_since = 0u;    /* время начала невалидного сигнала EA1  */
 volatile uint32_t arm_delay_ms = 3000;   /* AD — авторазблокировка после старта */
 static uint8_t   arm_auto_done = 0;
 volatile uint8_t  inverter_sw = 0;
@@ -1461,6 +1463,23 @@ static void enc_reset_state(void)
   if (!primask) __enable_irq();
 }
 
+/* EA0/EA1: смена источника обратной связи. Вызывать только при выключенном
+   инверторе (проверяет mc_cmd.c). Сбрасывает состояние обоих энкодеров,
+   фильтры скорости (через enc_spd_flt_reset) и признак «ход был». */
+void mc_enc_src_set(uint8_t src)
+{
+  src = src ? 1u : 0u;
+  if (enc_src == src) return;
+  enc_src = src;
+  enc_reset_state();        /* импульсный энкодер PB5 */
+  enc_abs_reset();          /* абсолютный MT6701 */
+  enc_moved = 0u;
+  abs_bad_since = 0u;
+  enc_spd_flt_reset = 1u;   /* фильтры rpm_filt_fx/rpm_enc_fx обнулим в speed_and_limits */
+  mc_rpm_meas = 0;
+  mc_rpm_enc = 0;
+}
+
 static void control_reset(uint8_t src)
 {
   rst_src = src;  rst_cnt++;
@@ -1941,8 +1960,14 @@ static void speed_and_limits(uint32_t dt_us)
   /* --- Источник скорости (SP0): импульсный PB5 или абсолютный MT6701 -----
      Оценщик/модель удалены — контур работает только по энкодеру.
      enc_src=0 — импульсный энкодер (enc_read_rpm), 1 — абсолютный (EA1). */
-  int32_t rpm_enc = enc_src ? enc_abs_rpm_abs() : enc_read_rpm();
   static int32_t rpm_enc_fx = 0;
+  if (enc_spd_flt_reset)
+  {
+    enc_spd_flt_reset = 0u;
+    rpm_filt_fx = 0;
+    rpm_enc_fx = 0;
+  }
+  int32_t rpm_enc = enc_src ? enc_abs_rpm_abs() : enc_read_rpm();
   int32_t rpm = rpm_enc;
   uint32_t fsh = rpm_filt_shift >= 1u ? rpm_filt_shift : 1u;
   if (rpm < 500 && fsh > 1u) fsh = 1u;
@@ -2048,9 +2073,9 @@ static void speed_and_limits(uint32_t dt_us)
       if (last_period_ms > ENC_PERIOD_MAX_MS) last_period_ms = ENC_PERIOD_MAX_MS;
 
       /* Сигнал вне калиброванного диапазона / fail-safe AMC1311: 100 мс
-         выдержки, только при работающем инверторе. */
-      static uint32_t abs_bad_since = 0u;
-      if (mc_inverter_on && !ol_mode && !enc_abs_ok())
+         выдержки, только при работающем инверторе и если защита энкодера
+         разрешена (EP1; EP0 отключает и эту ветку, как и TRIP_ENC reason 1/3). */
+      if (enc_prot_enable && mc_inverter_on && !ol_mode && !enc_abs_ok())
       {
         if (abs_bad_since == 0u) abs_bad_since = now;
         else if ((now - abs_bad_since) > 100u)
@@ -2546,7 +2571,7 @@ static void telemetry(void)
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
       "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
-      "\"amov\":%lu,\"amin\":%d,\"amax\":%d}\r\n",
+      "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -2593,7 +2618,8 @@ static void telemetry(void)
       (long)sp_want_pid, (long)sp_ff,
       (long)enc_abs_angle_d10(), (long)enc_abs_rpm(), (long)enc_abs_rev(),
       (unsigned)enc_abs_ok(), (long)enc_abs_raw(), (unsigned long)enc_abs_age_ms(),
-      (unsigned long)enc_abs_move_age_ms(), (int)enc_abs_min(), (int)enc_abs_max());
+      (unsigned long)enc_abs_move_age_ms(), (int)enc_abs_min(), (int)enc_abs_max(),
+      (unsigned)enc_src);
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
     if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;

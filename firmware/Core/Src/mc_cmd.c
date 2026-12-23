@@ -158,7 +158,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      Переключать только на остановленном инверторе (как UZ/US в старом usens). */
   if (match(buf, len, "EA", 2) && len >= 3)
   {
-    if (!mc_inverter_on) enc_src = (buf[2] == '1') ? 1u : 0u;
+    if (!mc_inverter_on) mc_enc_src_set((buf[2] == '1') ? 1u : 0u);
     return;
   }
   /* FT — выдать быстрый след срыва (32 отсчёта по ~2.2 мс), кадр ft. */
