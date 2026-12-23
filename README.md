@@ -18,7 +18,8 @@
 - `firmware/` — проект STM32F103C8T6 для STM32CubeIDE (Core, Drivers, Middlewares, USB_DEVICE, линкер, `.project`/`.cproject`), прошивка **`drell1`**;
 - `panel/esp8266_ap_sensorless.ino` — панель ESP8266 **2.100-sens** (CSV 142 колонки; Wi‑Fi-доступы пустые);
 - `docs/01-ВОПРОС-КОПИЛОТУ-ПЕРЕХОД-НА-MT6701.md` — вопрос Copilot и исходные факты;
-- `docs/02-drell1-АЦП-6-КАНАЛОВ-И-МОДУЛЬ-ENC_ABS.md` — что сделано по ревью (drell1).
+- `docs/02-drell1-АЦП-6-КАНАЛОВ-И-МОДУЛЬ-ENC_ABS.md` — что сделано по ревью (drell1);
+- `docs/03-ВОПРОС-КОПИЛОТУ-РЕВЬЮ-drell1.md` — вопрос Copilot на проверку правок drell1.
 
 ## Железо (кратко)
 
