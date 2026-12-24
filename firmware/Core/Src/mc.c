@@ -2146,20 +2146,25 @@ static void speed_and_limits(uint32_t dt_us)
       trip_set(TRIP_ENC);
     }
 
-    /* --- Потеря скорости при насыщении контура (ревью Copilot docs/15) ----
+    /* --- Потеря скорости при полном ШИМ (ревью Copilot docs/15) ------------
        Срыв 425.4 с в логе 12-42-36 (EF0, уставка 6044, DL40): оценка скорости
-       рухнула 5140 → 1083 → 59 об/мин, ШИМ в упоре, ток в пределе, а trip=0 —
+       рухнула 5140 → 1083 → 59 об/мин, ШИМ в упоре (duty = DL40), а trip=0 —
        старые ветки ловят только rpe < ENC_STALL_RPM (10) или вне диапазона.
        Здесь: уставка ≥ ENC_SPEED_LOSS_MIN_RPM, обороты ниже ENC_SPEED_LOSS_PCT %
-       уставки и контур насыщен дольше ENC_SPEED_LOSS_MS → TRIP_ENC, reason 4.
-       Пуск не ловит: уставка идёт рампом, выдержка 100 мс. */
+       уставки и ШИМ у ограничителя дольше ENC_SPEED_LOSS_MS → TRIP_ENC, reason 4.
+       Насыщение по ТОКУ не берём: при повороте ручки тока (TL, cl_from_pot)
+       iref упирается в уменьшенный предел и обороты падают штатно — лог
+       14-37 (t=383 с) дал ложный reason 4, когда ручка тока была скручена
+       (current_limit 2.40 → 0.61 А, duty 4–11 %). Пуск не ловит: уставка
+       идёт рампом, выдержка 100 мс. */
     {
       static uint32_t speed_loss_us = 0u;
       const int32_t set_abs = (mc_rpm_set < 0) ? -mc_rpm_set : mc_rpm_set;
       uint8_t spd_loss =
           !ol_mode && !tq_mode && mc_inverter_on && !pot_stop_inhibit &&
           enc_prot_enable && set_abs >= (int32_t)ENC_SPEED_LOSS_MIN_RPM &&
-          (rpe * 100) < (set_abs * (int32_t)ENC_SPEED_LOSS_PCT) && loop_saturated;
+          (rpe * 100) < (set_abs * (int32_t)ENC_SPEED_LOSS_PCT) &&
+          (mc_duty >= duty_cap * 90u / 100u);
       if (mc_trip != TRIP_NONE || !spd_loss)
       {
         speed_loss_us = 0u;
