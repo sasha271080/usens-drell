@@ -1,5 +1,6 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.103    2026-12-23      2.103: drell1 + счётчики диагностики arev — поля agl/ars/arc/amd/anr в CSV; 150 колонок
+   ВЕРСИЯ ПАНЕЛИ 2.104    2026-12-24      2.104: ревью 24.12 — лимиты 10000 об/мин (RV/RL/RH/TC), таблица зон 8 (узлы 8000/10000), EF в белом списке; 150 колонок
+   2.103 2026-12-23             2.103: drell1 + счётчики диагностики arev — поля agl/ars/arc/amd/anr в CSV; 150 колонок
    2.102 2026-12-23             2.102: drell1 ревью docs/05 — поля stk (стек, Б) и pblk (макс. время process_block, мкс) в CSV; команды AZ/AS в белом списке; 145 колонок
    2.101 2026-12-23             2.101: drell1 ревью — поле esrc (текущий источник энкодера 0=PB5, 1=MT6701) в CSV; 143 колонки
    2.100 2026-12-23             2.100: абсолютный энкодер MT6701 (drell1) — поля aang/arpm/arev/aok/araw/aage/amov/amin/amax в CSV, EA в белом списке команд; CSV 142 колонки
@@ -162,7 +163,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.103-sens"
+#define FW_VERSION      "2.104-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -372,7 +373,7 @@ a{color:var(--acc);text-decoration:none}
 
 <div class="card">
   <div class="row"><span>задание с ползунка</span><b><span id="rvVal">—</span> об/мин</b></div>
-  <input type="range" id="rv" min="30" max="6000" step="10" value="1000">
+  <input type="range" id="rv" min="30" max="10000" step="10" value="1000">
   <p class="hint">«Задать» отправляет RV — привод переходит на ползунок. «На потенциометр» возвращает управление PA2.</p>
 </div>
 
@@ -680,7 +681,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
 
     <div class="card">
       <h2>Задатчик оборотов</h2>
-      <input type="range" id="rv" min="30" max="6000" step="10" value="1000">
+      <input type="range" id="rv" min="30" max="10000" step="10" value="1000">
       <div class="row"><span>RV</span><b><span id="rvVal">—</span> об/мин</b></div>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="rvGo">Задать</button>
@@ -688,8 +689,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <button id="rvMode">Перейти на ползунок</button>
       </div>
       <div class="form" style="grid-template-columns:1fr 1fr;margin-top:8px">
-        <label class="f">RL, об/мин<input type="number" id="rl" min="30" max="5900" step="10"></label>
-        <label class="f">RH, об/мин<input type="number" id="rh" min="130" max="6000" step="10"></label>
+        <label class="f">RL, об/мин<input type="number" id="rl" min="30" max="9900" step="10"></label>
+        <label class="f">RH, об/мин<input type="number" id="rh" min="130" max="10000" step="10"></label>
       </div>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="rangeGo">Задать диапазон</button>
@@ -698,7 +699,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <ul class="legend">
         <li><b>RV</b> — задание оборотов с панели в пределах RL..RH, действует вместо потенциометра; больше — быстрее.</li>
         <li><b>RP</b> — вернуть задание на потенциометр.</li>
-        <li><b>RL..RH</b> — 30..6000 об/мин, между ними минимум 100; задание вне диапазона отвергнется, и ползунок RV шире не встанет.</li>
+        <li><b>RL..RH</b> — 30..10000 об/мин, между ними минимум 100; задание вне диапазона отвергнется, и ползунок RV шире не встанет.</li>
         <li><b>PG</b> — панель шлёт раз в секунду; если закрыть браузер, через 5 с сработает TRIP_COMM.</li>
       </ul>
     </div>
@@ -753,7 +754,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <div class="row"><span>состояние</span><b id="tqState">—</b></div>
       <div class="form" style="margin-top:8px">
-        <label class="f">TC, об/мин<input type="number" id="tc" min="30" max="6000" step="10"></label>
+        <label class="f">TC, об/мин<input type="number" id="tc" min="30" max="10000" step="10"></label>
         <label class="f">TB<input type="number" id="tb" min="0" max="2000" step="10"></label>
         <label class="f">TZ<input type="number" id="tz" min="0" max="500" step="5"></label>
         <label class="f">TR<input type="number" id="tr" min="1" max="200" step="1"></label>
@@ -766,7 +767,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <p class="hint">Момент вместо скорости: уставка пересчитывается в ток. Взаимоисключающ с разомкнутым контуром.</p>
       <ul class="legend">
-        <li><b>TC</b> — 30..6000 об/мин; выше него тяга плавно гасится.</li>
+        <li><b>TC</b> — 30..10000 об/мин; выше него тяга плавно гасится.</li>
         <li><b>TB</b> — 0..2000 об/мин; больше — раньше начинается спад и длиннее полка.</li>
         <li><b>TZ</b> — 0..500 отсч. (≈0..0,6 А); больше — больше мёртвый ход ручки.</li>
         <li><b>TR</b> — 1..200 отсч. за такт 40 мс (≈0,001..0,24 А); больше — резче нарастает ток.</li>
@@ -1575,14 +1576,14 @@ $('tqGo').onclick=function(){
   commit(L);
 };
 
-/* --- зоны: таблица строится под 6 зон прошивки (ZONES_N) --- */
-var ZROWS=6;
+/* --- зоны: таблица строится под 8 зон прошивки (ZONES_N) --- */
+var ZROWS=8;
 (function(){
   var tb=$('ztab').tBodies[0];
   for(var n=0;n<ZROWS;n++){
     var tr=document.createElement('tr');
     tr.innerHTML='<td>'+(n+1)+'</td>'+
-      '<td><input type="number" id="z'+n+'r" min="30" max="12000" step="10"></td>'+
+      '<td><input type="number" id="z'+n+'r" min="30" max="20000" step="10"></td>'+
       '<td><input type="number" id="z'+n+'p" min="0" max="10000" step="1"></td>'+
       '<td><input type="number" id="z'+n+'i" min="0" max="10000" step="1"></td>'+
       '<td><input type="number" id="z'+n+'d" min="0" max="10000" step="1"></td>';
@@ -2150,7 +2151,7 @@ static bool cmdAllowed(const String &c)
 
   static const char *NUM[] = {
     "KP", "KI", "KD", "SS", "RU", "RD", "RV", "RL", "RH",
-    "TE", "ME", "HW", "EP", "AD", "EW", "TL", "BT", "OL", "UL", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
+    "TE", "ME", "HW", "EP", "EF", "AD", "EW", "TL", "BT", "OL", "UL", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
     "TR", "TM", "TF", "TS", "CP", "CI", "CL", "CN", "DL", "FR", "FD", "SL",
     "WE", "EA", "AZ", "AS", "P"
   };
@@ -2161,7 +2162,7 @@ static bool cmdAllowed(const String &c)
   }
 
   /* Z<n>P/I/D/R<значение> — таблица зон */
-  if (n >= 4 && s[0] == 'Z' && s[1] >= '0' && s[1] <= '5' &&
+  if (n >= 4 && s[0] == 'Z' && s[1] >= '0' && s[1] <= '7' &&
       (s[2] == 'P' || s[2] == 'I' || s[2] == 'D' || s[2] == 'R') &&
       digitsOnly(s + 3, n - 3))
     return true;

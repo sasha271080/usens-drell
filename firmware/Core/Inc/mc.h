@@ -55,7 +55,7 @@
 #define PWM_MAX         900     /* промилле: 90 % максимального заполнения */
 
 #define ENC_PPR         60u     /* импульсов на оборот */
-#define RPM_MAX         6000
+#define RPM_MAX         10000
 #define RPM_MIN         30      /* было 100 — для намотки нужно ниже */
 
 /* Предел коэффициентов контура СКОРОСТИ (KP/KI/KD и зоны P/I/D). */
@@ -177,7 +177,7 @@ extern volatile uint32_t nc_thr;
 extern volatile uint32_t nc_mul;
 
 /* --- Таблица адаптивных коэффициентов по оборотам --- */
-#define ZONES_N 6
+#define ZONES_N 8
 extern int32_t zone_rpm[ZONES_N];
 extern int32_t zone_kp[ZONES_N];
 extern int32_t zone_ki[ZONES_N];

@@ -987,28 +987,28 @@ void mc_cfg_reset(void)
  * ========================================================================== */
 /* Зоны БОЛЬШЕ НЕ const: правятся с ПК командами Z<n><P|I|D|R><число>
    и сохраняются во Flash вместе с остальной конфигурацией. */
-int32_t zone_rpm[ZONES_N] = {  150,  500, 1000, 2000, 4000, 6000 };
+int32_t zone_rpm[ZONES_N] = {  150,  500, 1000, 2000, 4000, 6000, 8000, 10000 };
 /* Рабочая точка 03.12.2026 (лог 11-05-58): узел 2000 = 2014/400/48.
    С запечёнными MK1600/MI1000/MD400 это даёт kp=3222, ki=400, kd=19 —
    уровень рабочей прошивки с энкодером. Узел 1000 оставлен заводским:
    данных для него нет, а SP1 ниже ~1000 об/мин всё равно не гоняем. */
-int32_t zone_kp[ZONES_N]  = {  200,  180,  240, 2014,  350,  380 };
-int32_t zone_ki[ZONES_N]  = {  100,   90,  110,  400,  140,  150 };
-int32_t zone_kd[ZONES_N]  = {  120,  280,  260,   48,  180,  160 };
+int32_t zone_kp[ZONES_N]  = {  200,  180,  240, 2014,  350,  380,  380,  380 };
+int32_t zone_ki[ZONES_N]  = {  100,   90,  110,  400,  140,  150,  150,  150 };
+int32_t zone_kd[ZONES_N]  = {  120,  280,  260,   48,  180,  160,  160,  160 };
 
 /* Значения «с завода» — для команды ZR */
 /* Заводские значения — для ZR, у неё смысл «вернуть завод». */
-static const int32_t zone_rpm_def[ZONES_N] = {  150,  500, 1000, 2000, 4000, 6000 };
-static const int32_t zone_kp_def[ZONES_N]  = {  200,  180,  240,  300,  350,  380 };
-static const int32_t zone_ki_def[ZONES_N]  = {  100,   90,  110,  130,  140,  150 };
-static const int32_t zone_kd_def[ZONES_N]  = {  120,  280,  260,  200,  180,  160 };
+static const int32_t zone_rpm_def[ZONES_N] = {  150,  500, 1000, 2000, 4000, 6000, 8000, 10000 };
+static const int32_t zone_kp_def[ZONES_N]  = {  200,  180,  240,  300,  350,  380,  380,  380 };
+static const int32_t zone_ki_def[ZONES_N]  = {  100,   90,  110,  130,  140,  150,  150,  150 };
+static const int32_t zone_kd_def[ZONES_N]  = {  120,  280,  260,  200,  180,  160,  160,  160 };
 
 /* Рабочая точка 03.12.2026 — отдельный набор для команды ZP.
    Отдельно от заводского, чтобы ZR оставалась именно сбросом к заводу,
    а рабочая точка поднималась осознанно одной командой. */
-static const int32_t zone_kp_work[ZONES_N] = {  200,  180,  240, 2014,  350,  380 };
-static const int32_t zone_ki_work[ZONES_N] = {  100,   90,  110,  400,  140,  150 };
-static const int32_t zone_kd_work[ZONES_N] = {  120,  280,  260,   48,  180,  160 };
+static const int32_t zone_kp_work[ZONES_N] = {  200,  180,  240, 2014,  350,  380,  380,  380 };
+static const int32_t zone_ki_work[ZONES_N] = {  100,   90,  110,  400,  140,  150,  150,  150 };
+static const int32_t zone_kd_work[ZONES_N] = {  120,  280,  260,   48,  180,  160,  160,  160 };
 
 void mc_zones_work(void)
 {
@@ -1051,13 +1051,13 @@ static int32_t kp_act = 300, ki_act = 110, kd_act = 260;  /* действующ�
 static int32_t  ripple_win[RIPPLE_WIN] = {0};
 static uint32_t ripple_idx = 0, ripple_hold = 0;
 
-static void gains_update(int32_t rpm)
+static void gains_update(int32_t rpm_set, int32_t rpm_meas)
 {
   if (pid_auto)
   {
     /* Интерполяция ВНУТРИ зоны, а не ступенькой: между узлами коэффициент
        меняется линейно, при переходе зоны нет скачка */
-    int32_t a = (rpm < 0) ? -rpm : rpm;
+    int32_t a = (rpm_set < 0) ? -rpm_set : rpm_set;
     int i = 0;
     while (i < ZONES_N - 1 && a > zone_rpm[i]) i++;
 
@@ -1091,12 +1091,12 @@ static void gains_update(int32_t rpm)
   /* На стоящем двигателе spread всегда 0, и ветка "мало пульсаций" гонит
      kp_mul к потолку 1600: коэффициенты уползают сами, ещё до пуска.
      Крутим множители только когда двигатель реально вращается. */
-  if (pid_ripple && mc_inverter_on && rpm > 50)
+  if (pid_ripple && mc_inverter_on && rpm_meas > 50)
   {
     if (ripple_hold > 0) ripple_hold--;
     else
     {
-      ripple_win[ripple_idx] = (rpm < 0) ? -rpm : rpm;
+      ripple_win[ripple_idx] = (rpm_meas < 0) ? -rpm_meas : rpm_meas;
       ripple_idx = (ripple_idx + 1u) % RIPPLE_WIN;
 
       int32_t mn = INT32_MAX, mx = 0;
@@ -1982,7 +1982,7 @@ static void speed_and_limits(uint32_t dt_us)
   /* По УСТАВКЕ, а не по измеренным оборотам: при набросе нагрузки вал
      просаживается, и выбор зоны по факту снижал Kp именно тогда, когда
      нужно вытаскивать обороты обратно (положительная обратная связь). */
-  gains_update(mc_rpm_set);
+  gains_update(mc_rpm_set, mc_rpm_meas);
 
   /* --- Действующий порог тока ------------------------------------------ */
   uint32_t now = HAL_GetTick();
@@ -2139,9 +2139,22 @@ static void speed_and_limits(uint32_t dt_us)
      при ОТКАЗЕ энкодера обороты, наоборот, падают, и разнос ловит предел
      скважности DL, а не эта защита. */
   {
+    /* Подтверждение 50 мс подряд (ревью Copilot 24.12): одиночные выбросы
+       отфильтрованной скорости давали ложную защёлку TRIP_OVERSPEED —
+       в логе 11:05 renc max 6959 < 7200, а trip=5 сработал дважды.
+       Время копим по dt_us, поэтому не зависит от SL (speed_loop_div). */
+    static uint32_t overspeed_us = 0u;
     int32_t rpm_prot = (mc_rpm_enc != 0) ? mc_rpm_enc : mc_rpm_meas;
     if (rpm_prot > (RPM_MAX + RPM_MAX / 5))
-      trip_set(TRIP_OVERSPEED);
+    {
+      if (overspeed_us < 1000000u) overspeed_us += dt_us;
+      if (overspeed_us >= 50000u && mc_trip == TRIP_NONE)
+        trip_set(TRIP_OVERSPEED);
+    }
+    else
+    {
+      overspeed_us = 0u;
+    }
   }
 
   /* Блок «залипание показания» УДАЛЁН: он считал аварией неизменность

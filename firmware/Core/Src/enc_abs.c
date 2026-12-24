@@ -25,10 +25,13 @@
 /* Допуск у краёв пилы (шум у нуля и максимума), отсчёты. */
 #define ABS_EDGE_MARGIN     64
 
-/* Глитч: скачок угла за блок больше 20° (на 6000 об/мин шаг 9.8°).
-   20° в Q16 = 20·65536/360 = 3641. */
+/* Глитч: скачок угла за блок больше порога. Базовый порог 20° (Q16 = 3641):
+   на 6000 об/мин шаг 9.8°; выше ~8100 об/мин порог растёт как 1.5× ожидаемый
+   шаг (на 10000 об/мин ≈ 24.6°) — иначе сам шаг пилы подходит к 20°.
+   ABS_GLITCH_SKIP — сколько подряд глитчей до ресинхронизации. Было 8: на
+   каждом обороте терялось 8 блоков ≈ 2.2 мс; по ревью Copilot 24.12 — 3. */
 #define ABS_GLITCH_Q16      3641
-#define ABS_GLITCH_SKIP     8u     /* подряд глитчей — ресинхронизация */
+#define ABS_GLITCH_SKIP     3u
 
 /* Движение: сдвиг позиции на 3 отсчёта (≈0.48° = 87 Q16). */
 #define ABS_MOVE_Q16        87
@@ -55,6 +58,13 @@ static uint8_t  ok        = 0u;
 static uint8_t  have_first = 0u;
 static uint8_t  skip_cnt  = 0u;
 static uint8_t  use_fine  = 0u;    /* гистерезис выбора окна скорости */
+/* EF: отключаемый медианный фильтр сырого raw (до преобразования в угол).
+   0 — выкл (по умолчанию), 1 — медиана 3, 2 — медиана 5 (по блокам 273 мкс).
+   Медиана давит одиночные выбросы-помехи; на переходе 360→0 это не панацея
+   (усреднённый блок «в середине» пилы — не иголка), там работают порог/ресинк. */
+static uint8_t  filt_mode = 0u;
+static int32_t  filt_buf[5];
+static uint8_t  filt_n = 0u, filt_i = 0u;
 
 static uint16_t angle_prev = 0u;   /* предыдущий угол Q16 (для развёртки) */
 static int32_t  angle_q16  = 0;    /* текущий угол Q16 (0..65535)          */
@@ -100,6 +110,8 @@ void enc_abs_reset(void)
   maxstep_q16 = 0u;
   norange_cnt = 0u;
   use_fine = 0u;
+  filt_n = 0u;
+  filt_i = 0u;
   angle_prev = 0u;
   angle_q16 = 0;
   pos_q16 = 0u;
@@ -141,9 +153,44 @@ void enc_abs_set_span(int32_t v)
   }
 }
 
+/* EF0/EF1/EF2 — отключаемый медианный фильтр сырого raw (до угла). */
+void enc_abs_set_filter(uint8_t m)
+{
+  if (m > 2u) return;
+  filt_mode = m;
+  filt_n = 0u;
+  filt_i = 0u;
+}
+
+uint8_t enc_abs_filter(void) { return filt_mode; }
+
 void enc_abs_update(int32_t raw)
 {
   const uint32_t now = mc_us();
+
+  /* EF1/EF2: медиана по последним 3/5 блокам raw (до raw→угол). */
+  if (filt_mode)
+  {
+    filt_buf[filt_i] = raw;
+    filt_i = (uint8_t)((filt_i + 1u) % 5u);
+    if (filt_n < 5u) filt_n++;
+    const uint8_t m = (filt_mode == 1u) ? 3u : 5u;
+    if (filt_n >= m)
+    {
+      int32_t t[5];
+      uint8_t k;
+      for (k = 0u; k < m; k++)
+        t[k] = filt_buf[(uint8_t)((filt_i + 5u - 1u - k) % 5u)];
+      for (k = 1u; k < m; k++)
+      {
+        const int32_t v = t[k];
+        uint8_t j = k;
+        while (j > 0u && t[j - 1u] > v) { t[j] = t[j - 1u]; j--; }
+        t[j] = v;
+      }
+      raw = t[m / 2u];
+    }
+  }
   last_raw = raw;
 
   if (!mm_ok)
@@ -191,7 +238,16 @@ void enc_abs_update(int32_t raw)
         if ((uint32_t)ad > maxstep_q16) maxstep_q16 = (uint32_t)ad;
       }
 
-      if (d <= ABS_GLITCH_Q16 && d >= -ABS_GLITCH_Q16)
+      /* Порог глитча: базовые 20°, а выше ~8100 об/мин — 1.5× ожидаемый шаг
+         за блок (rpm × 273 мкс / 60 × 360° × 1.5 = rpm × 0.447 Q16). */
+      int32_t thr = ABS_GLITCH_Q16;
+      {
+        const int32_t r_abs = (rpm_val < 0) ? -rpm_val : rpm_val;
+        const int32_t adapt = (int32_t)(((uint32_t)r_abs * 44724u) / 100000u);
+        if (adapt > thr) thr = adapt;
+      }
+
+      if (d <= thr && d >= -thr)
       {
         const uint16_t ap = angle_prev;
         if (ap > 49152u && (uint32_t)a < 16384u) { rev_raw++; cross_cnt++; }      /* +1 оборот */
@@ -211,11 +267,37 @@ void enc_abs_update(int32_t raw)
       {
         /* выброс: пропускаем; после серии — подстраиваем опору */
         glitch_cnt++;
-        if (++skip_cnt >= ABS_GLITCH_SKIP)
         {
-          angle_prev = (uint16_t)a;
-          skip_cnt = 0u;
-          resync_cnt++;
+          const uint16_t ap = angle_prev;
+          const int32_t  ad = (d < 0) ? -d : d;
+          if (((ap > 49152u && (uint32_t)a < 16384u) ||
+               (ap < 16384u && (uint32_t)a > 49152u)) &&
+              ad <= 2 * thr)
+          {
+            /* Умный ресинк у границы 0/360 (ревью Copilot 24.12): скачок через
+               границу не больше двух порогов — это переход, а не помеха:
+               считаем оборот и сразу принимаем угол/позицию, не дожидаясь
+               ABS_GLITCH_SKIP глитчей подряд (иначе после «среднего» блока
+               на каждом обороте терялось 8 блоков). */
+            if (ap > 49152u) rev_raw++;
+            else             rev_raw--;
+            cross_cnt++;
+            angle_prev = (uint16_t)a;
+            skip_cnt = 0u;
+            pos_q16 += (uint32_t)d;
+            const int32_t dm = (int32_t)(pos_q16 - move_pos_q16);
+            if (dm > ABS_MOVE_Q16 || dm < -ABS_MOVE_Q16)
+            {
+              last_move_us = now;
+              move_pos_q16 = pos_q16;
+            }
+          }
+          else if (++skip_cnt >= ABS_GLITCH_SKIP)
+          {
+            angle_prev = (uint16_t)a;
+            skip_cnt = 0u;
+            resync_cnt++;
+          }
         }
       }
     }
