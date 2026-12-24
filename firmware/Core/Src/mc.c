@@ -1050,6 +1050,7 @@ static int32_t kp_act = 300, ki_act = 110, kd_act = 260;  /* действующ�
 #define RIPPLE_HOLD       25
 static int32_t  ripple_win[RIPPLE_WIN] = {0};
 static uint32_t ripple_idx = 0, ripple_hold = 0;
+static uint8_t  ripple_ready = 0u;   /* окно заполнено текущими оборотами */
 
 static void gains_update(int32_t rpm_set, int32_t rpm_meas)
 {
@@ -1093,7 +1094,18 @@ static void gains_update(int32_t rpm_set, int32_t rpm_meas)
      Крутим множители только когда двигатель реально вращается. */
   if (pid_ripple && mc_inverter_on && rpm_meas > 50)
   {
-    if (ripple_hold > 0) ripple_hold--;
+    if (!ripple_ready)
+    {
+      /* Окно ещё не заполнено (старт/после сброса): заполняем текущими
+         оборотами, иначе нули в окне дают ложный spread и множители
+         дёргаются как на раскачке (ревью Copilot docs/13). */
+      const int32_t r0 = (rpm_meas < 0) ? -rpm_meas : rpm_meas;
+      for (int i = 0; i < RIPPLE_WIN; i++) ripple_win[i] = r0;
+      ripple_idx = 0u;
+      ripple_hold = RIPPLE_HOLD;
+      ripple_ready = 1u;
+    }
+    else if (ripple_hold > 0) ripple_hold--;
     else
     {
       ripple_win[ripple_idx] = (rpm_meas < 0) ? -rpm_meas : rpm_meas;
@@ -1125,6 +1137,7 @@ static void gains_update(int32_t rpm_set, int32_t rpm_meas)
   {
     /* Плавный возврат к 1.00: если бы просто обнулили, коэффициенты
        скакнули ступенькой и мотор дёрнулся бы на пуске. */
+    ripple_ready = 0u;
     kp_mul += (1000 - kp_mul) / 8;
     kd_mul += (1000 - kd_mul) / 8;
   }
@@ -1514,6 +1527,7 @@ static void control_reset(uint8_t src)
                           от прежнего тока при фактическом нуле */
   kp_mul = 1000; kd_mul = 1000;
   ripple_hold = 0;
+  ripple_ready = 0u;
   for (int i = 0; i < RIPPLE_WIN; i++) ripple_win[i] = 0;
   tq_ref_ramp = 0;
   tq_hold_us  = 0;
@@ -2142,13 +2156,19 @@ static void speed_and_limits(uint32_t dt_us)
     /* Подтверждение 50 мс подряд (ревью Copilot 24.12): одиночные выбросы
        отфильтрованной скорости давали ложную защёлку TRIP_OVERSPEED —
        в логе 11:05 renc max 6959 < 7200, а trip=5 сработал дважды.
-       Время копим по dt_us, поэтому не зависит от SL (speed_loop_div). */
+       Время копим по dt_us, поэтому не зависит от SL (speed_loop_div).
+       При активной защёлке счётчик обнуляется (ревью docs/13): после
+       быстрого RS на всё ещё высокой скорости нужно новое окно 50 мс. */
     static uint32_t overspeed_us = 0u;
     int32_t rpm_prot = (mc_rpm_enc != 0) ? mc_rpm_enc : mc_rpm_meas;
-    if (rpm_prot > (RPM_MAX + RPM_MAX / 5))
+    if (mc_trip != TRIP_NONE)
+    {
+      overspeed_us = 0u;   /* пока защёлка активна, подтверждение не копим */
+    }
+    else if (rpm_prot > (RPM_MAX + RPM_MAX / 5))
     {
       if (overspeed_us < 1000000u) overspeed_us += dt_us;
-      if (overspeed_us >= 50000u && mc_trip == TRIP_NONE)
+      if (overspeed_us >= 50000u)
         trip_set(TRIP_OVERSPEED);
     }
     else

@@ -79,7 +79,8 @@ static uint32_t rev_raw    = 0u;   /* обороты: беззнаковый с�
 static int32_t  rpm_val    = 0;    /* скорость со знаком, об/мин               */
 
 /* Диагностика для разбора недосчёта arev/калибровки (копятся до enc_abs_reset):
-   agl — отклонённые шаги |d| > ABS_GLITCH_Q16; ars — ресинхронизации
+   agl — отклонённые шаги (|d| > порога; принятые умным ресинком не входят);
+   ars — ресинхронизации
    (skip_cnt >= ABS_GLITCH_SKIP); arc — принятые переходы границы 0/360 (rev ±);
    amd — максимальный |d| шага в Q16 (геттер отдаёт 0.1°); anr — отсчёты вне
    in_range. */
@@ -239,11 +240,18 @@ void enc_abs_update(int32_t raw)
       }
 
       /* Порог глитча: базовые 20°, а выше ~8100 об/мин — 1.5× ожидаемый шаг
-         за блок (rpm × 273 мкс / 60 × 360° × 1.5 = rpm × 0.447 Q16). */
+         за блок (rpm × 273 мкс / 60 × 360° × 1.5 = rpm × 0.447 Q16).
+         64 бита (uint32 переполнялся бы на >96 тыс. об/мин; отрицание
+         INT32_MIN — тоже сбой) и ограничение скоростью порога разноса. */
       int32_t thr = ABS_GLITCH_Q16;
       {
-        const int32_t r_abs = (rpm_val < 0) ? -rpm_val : rpm_val;
-        const int32_t adapt = (int32_t)(((uint32_t)r_abs * 44724u) / 100000u);
+        const uint64_t r_abs = (rpm_val < 0) ? (uint64_t)(-(int64_t)rpm_val)
+                                             : (uint64_t)rpm_val;
+        const uint64_t adapt_raw = (r_abs * 44724u) / 100000u;
+        const uint64_t adapt_cap =
+            (uint64_t)(RPM_MAX + RPM_MAX / 5) * 44724u / 100000u;
+        const int32_t adapt =
+            (int32_t)((adapt_raw < adapt_cap) ? adapt_raw : adapt_cap);
         if (adapt > thr) thr = adapt;
       }
 
@@ -265,34 +273,42 @@ void enc_abs_update(int32_t raw)
       }
       else
       {
-        /* выброс: пропускаем; после серии — подстраиваем опору */
-        glitch_cnt++;
+        /* Выброс. Либо это переход через границу 0/360 (умный ресинк),
+           либо пропуск. Ресинк — только если направление скачка совпадает
+           с оценённой скоростью и |d| ≤ 3 ожидаемых шагов за блок (ревью
+           Copilot docs/13: иначе шум у границы можно принять за оборот). */
+        const uint16_t ap = angle_prev;
+        const int32_t  ad = (d < 0) ? -d : d;
+        const uint64_t ra = (rpm_val < 0) ? (uint64_t)(-(int64_t)rpm_val)
+                                          : (uint64_t)rpm_val;
+        const uint64_t exp_step = (ra * 29815u) / 100000u;   /* Q16 */
+        const uint8_t  dir_ok = (rpm_val != 0) && ((d > 0) == (rpm_val > 0));
+        const uint8_t  boundary = ((ap > 49152u && (uint32_t)a < 16384u) ||
+                                   (ap < 16384u && (uint32_t)a > 49152u));
+        if (boundary && dir_ok && (uint64_t)ad <= 2u * (uint64_t)thr &&
+            (uint64_t)ad <= 3u * exp_step + 1u)
         {
-          const uint16_t ap = angle_prev;
-          const int32_t  ad = (d < 0) ? -d : d;
-          if (((ap > 49152u && (uint32_t)a < 16384u) ||
-               (ap < 16384u && (uint32_t)a > 49152u)) &&
-              ad <= 2 * thr)
+          /* Умный ресинк у границы 0/360: считаем оборот и сразу принимаем
+             угол/позицию, не дожидаясь ABS_GLITCH_SKIP глитчей подряд
+             (иначе после «среднего» блока на каждом обороте терялись 8 блоков).
+             В glitch_cnt не входит — шаг принят, а не отброшен. */
+          if (ap > 49152u) rev_raw++;
+          else             rev_raw--;
+          cross_cnt++;
+          angle_prev = (uint16_t)a;
+          skip_cnt = 0u;
+          pos_q16 += (uint32_t)d;
+          const int32_t dm = (int32_t)(pos_q16 - move_pos_q16);
+          if (dm > ABS_MOVE_Q16 || dm < -ABS_MOVE_Q16)
           {
-            /* Умный ресинк у границы 0/360 (ревью Copilot 24.12): скачок через
-               границу не больше двух порогов — это переход, а не помеха:
-               считаем оборот и сразу принимаем угол/позицию, не дожидаясь
-               ABS_GLITCH_SKIP глитчей подряд (иначе после «среднего» блока
-               на каждом обороте терялось 8 блоков). */
-            if (ap > 49152u) rev_raw++;
-            else             rev_raw--;
-            cross_cnt++;
-            angle_prev = (uint16_t)a;
-            skip_cnt = 0u;
-            pos_q16 += (uint32_t)d;
-            const int32_t dm = (int32_t)(pos_q16 - move_pos_q16);
-            if (dm > ABS_MOVE_Q16 || dm < -ABS_MOVE_Q16)
-            {
-              last_move_us = now;
-              move_pos_q16 = pos_q16;
-            }
+            last_move_us = now;
+            move_pos_q16 = pos_q16;
           }
-          else if (++skip_cnt >= ABS_GLITCH_SKIP)
+        }
+        else
+        {
+          glitch_cnt++;
+          if (++skip_cnt >= ABS_GLITCH_SKIP)
           {
             angle_prev = (uint16_t)a;
             skip_cnt = 0u;
