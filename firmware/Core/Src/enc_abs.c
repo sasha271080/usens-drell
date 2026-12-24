@@ -90,6 +90,15 @@ static uint32_t cross_cnt   = 0u;
 static uint32_t maxstep_q16 = 0u;
 static uint32_t norange_cnt = 0u;
 
+/* Счётчики умного ресинка у границы 0/360 (ревью Copilot docs/15, вывод
+   командой ER): smart_cnt — принят; rej_* — почему шаг у границы не принят:
+   не пересекает границу / не то направление / |d| > 2·thr / |d| > 3·exp+1. */
+static uint32_t smart_cnt    = 0u;
+static uint32_t rej_bnd_cnt  = 0u;
+static uint32_t rej_dir_cnt  = 0u;
+static uint32_t rej_2thr_cnt = 0u;
+static uint32_t rej_3exp_cnt = 0u;
+
 static uint32_t last_valid_us = 0u;   /* последний годный замер          */
 static uint32_t last_move_us  = 0u;   /* последнее движение              */
 static uint32_t move_pos_q16  = 0u;
@@ -110,6 +119,11 @@ void enc_abs_reset(void)
   cross_cnt = 0u;
   maxstep_q16 = 0u;
   norange_cnt = 0u;
+  smart_cnt = 0u;
+  rej_bnd_cnt = 0u;
+  rej_dir_cnt = 0u;
+  rej_2thr_cnt = 0u;
+  rej_3exp_cnt = 0u;
   use_fine = 0u;
   filt_n = 0u;
   filt_i = 0u;
@@ -285,13 +299,15 @@ void enc_abs_update(int32_t raw)
         const uint8_t  dir_ok = (rpm_val != 0) && ((d > 0) == (rpm_val > 0));
         const uint8_t  boundary = ((ap > 49152u && (uint32_t)a < 16384u) ||
                                    (ap < 16384u && (uint32_t)a > 49152u));
-        if (boundary && dir_ok && (uint64_t)ad <= 2u * (uint64_t)thr &&
-            (uint64_t)ad <= 3u * exp_step + 1u)
+        const uint8_t  ok2thr = ((uint64_t)ad <= 2u * (uint64_t)thr) ? 1u : 0u;
+        const uint8_t  ok3exp = ((uint64_t)ad <= 3u * exp_step + 1u) ? 1u : 0u;
+        if (boundary && dir_ok && ok2thr && ok3exp)
         {
           /* Умный ресинк у границы 0/360: считаем оборот и сразу принимаем
              угол/позицию, не дожидаясь ABS_GLITCH_SKIP глитчей подряд
              (иначе после «среднего» блока на каждом обороте терялись 8 блоков).
              В glitch_cnt не входит — шаг принят, а не отброшен. */
+          smart_cnt++;
           if (ap > 49152u) rev_raw++;
           else             rev_raw--;
           cross_cnt++;
@@ -307,6 +323,11 @@ void enc_abs_update(int32_t raw)
         }
         else
         {
+          /* Причина отказа умного ресинка — счётчики для команды ER */
+          if (!boundary)    rej_bnd_cnt++;
+          else if (!dir_ok) rej_dir_cnt++;
+          else if (!ok2thr) rej_2thr_cnt++;
+          else              rej_3exp_cnt++;
           glitch_cnt++;
           if (++skip_cnt >= ABS_GLITCH_SKIP)
           {
@@ -395,3 +416,8 @@ uint32_t enc_abs_resync_cnt(void)  { return resync_cnt; }
 uint32_t enc_abs_cross_cnt(void)   { return cross_cnt; }
 uint32_t enc_abs_maxstep_d10(void) { return (uint32_t)(((uint64_t)maxstep_q16 * 3600u) >> 16); }
 uint32_t enc_abs_norange_cnt(void) { return norange_cnt; }
+uint32_t enc_abs_smart_cnt(void)   { return smart_cnt; }
+uint32_t enc_abs_rej_bnd_cnt(void) { return rej_bnd_cnt; }
+uint32_t enc_abs_rej_dir_cnt(void) { return rej_dir_cnt; }
+uint32_t enc_abs_rej_2thr_cnt(void){ return rej_2thr_cnt; }
+uint32_t enc_abs_rej_3exp_cnt(void){ return rej_3exp_cnt; }

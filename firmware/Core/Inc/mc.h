@@ -144,6 +144,9 @@ typedef enum
 #define ENC_MOVE_RPM        30u     /* выше — считаем, что привод реально ехал */
 #define ENC_STALL_RPM       10u     /* ниже — нет вращения                      */
 #define ENC_START_CONFIRM_MS 1500u  /* пуск не подтверждён: нет хода за это время */
+#define ENC_SPEED_LOSS_MIN_RPM 1000u /* уставка от этого порога — следим за потерей скорости */
+#define ENC_SPEED_LOSS_PCT     25u   /* обороты < 25 % уставки при насыщенном контуре */
+#define ENC_SPEED_LOSS_MS      100u  /* подтверждение потери скорости, мс (docs/15) */
 #define ENC_USE_CENTER      1       /* 1 = по центрам прорезей, 0 = старый   */
 #define BTN_DEB_MS          30u
 
@@ -183,6 +186,7 @@ extern int32_t zone_kp[ZONES_N];
 extern int32_t zone_ki[ZONES_N];
 extern int32_t zone_kd[ZONES_N];
 extern volatile uint8_t mc_zone_dump_req;
+extern volatile uint8_t mc_enc_diag_req;   /* ER — дамп умного ресинка (docs/15) */
 void mc_zones_default(void);
 void mc_zones_work(void);
 void mc_zones_fix(void);

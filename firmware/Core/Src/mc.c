@@ -131,7 +131,7 @@ static volatile uint32_t enc_gl_anom    = 0;  /* антиглитч кольца
 static volatile uint32_t enc_last_d     = 0;  /* последний принятый период, мкс */
 static volatile uint8_t  enc_med_active = 0;  /* 1 = работает медиана 3     */
 static volatile uint8_t  enc_moved      = 0;  /* привод уже вращался с пуска */
-static volatile uint8_t  enc_reason     = 0;  /* 0 нет,1 обрыв на ходу,3 пуск не подтв.(2 не выставляется) */
+static volatile uint8_t  enc_reason     = 0;  /* 0 нет; 1 обрыв на ходу; 2 вне диапазона; 3 пуск не подтв.; 4 потеря скорости при насыщении (docs/15) */
 
 /* --- Диагностика энкодера для телеметрии и панели -------------------- */
 uint32_t mc_get_enc_age_us(void) { return mc_us() - enc_last_us; }
@@ -633,6 +633,7 @@ volatile uint8_t  json_mode = 1;
 volatile uint8_t  current_prot_mode = 0;
 volatile uint8_t  pid_auto = 1;
 volatile uint8_t  mc_zone_dump_req = 0;   /* запрос выдачи таблицы зон */
+volatile uint8_t  mc_enc_diag_req  = 0;   /* ER — запрос дампа умного ресинка */
 volatile uint32_t rpm_filt_shift = 2;     /* FR — сдвиг фильтра оборотов */
 volatile uint32_t derr_filt_shift = 2;    /* FD — сдвиг фильтра D-звена   */
 volatile uint32_t speed_loop_div = 2;      /* SL — делитель контура скорости (рабочая точка 03.12.2026) */
@@ -2144,6 +2145,35 @@ static void speed_and_limits(uint32_t dt_us)
       enc_reason = 3u;        /* пуск/движение не подтверждены */
       trip_set(TRIP_ENC);
     }
+
+    /* --- Потеря скорости при насыщении контура (ревью Copilot docs/15) ----
+       Срыв 425.4 с в логе 12-42-36 (EF0, уставка 6044, DL40): оценка скорости
+       рухнула 5140 → 1083 → 59 об/мин, ШИМ в упоре, ток в пределе, а trip=0 —
+       старые ветки ловят только rpe < ENC_STALL_RPM (10) или вне диапазона.
+       Здесь: уставка ≥ ENC_SPEED_LOSS_MIN_RPM, обороты ниже ENC_SPEED_LOSS_PCT %
+       уставки и контур насыщен дольше ENC_SPEED_LOSS_MS → TRIP_ENC, reason 4.
+       Пуск не ловит: уставка идёт рампом, выдержка 100 мс. */
+    {
+      static uint32_t speed_loss_us = 0u;
+      const int32_t set_abs = (mc_rpm_set < 0) ? -mc_rpm_set : mc_rpm_set;
+      uint8_t spd_loss =
+          !ol_mode && !tq_mode && mc_inverter_on && !pot_stop_inhibit &&
+          enc_prot_enable && set_abs >= (int32_t)ENC_SPEED_LOSS_MIN_RPM &&
+          (rpe * 100) < (set_abs * (int32_t)ENC_SPEED_LOSS_PCT) && loop_saturated;
+      if (mc_trip != TRIP_NONE || !spd_loss)
+      {
+        speed_loss_us = 0u;
+      }
+      else
+      {
+        if (speed_loss_us < 1000000u) speed_loss_us += dt_us;
+        if (speed_loss_us >= (uint32_t)ENC_SPEED_LOSS_MS * 1000u)
+        {
+          enc_reason = 4u;    /* обороты упали при насыщенном контуре */
+          trip_set(TRIP_ENC);
+        }
+      }
+    }
   }
 
   /* --- Защита от разноса: разгон выше RPM_MAX + 20 % ---------------------
@@ -2486,6 +2516,37 @@ static void zones_dump(void)
   }
 }
 
+static uint8_t enc_diag_try = 0;   /* сколько тиков уже пытались отдать дамп ER */
+
+/* ER — дамп счётчиков умного ресинка 0/360 и режима EF (ревью Copilot docs/15):
+   {"er":[принято,не_граница,направление,>2thr,>3exp],"ef":N,"agl":..,"ars":..,"arc":..} */
+static void enc_diag_dump(void)
+{
+  int n = snprintf(zbuf, sizeof(zbuf),
+      "{\"er\":[%lu,%lu,%lu,%lu,%lu],\"ef\":%u,\"agl\":%lu,\"ars\":%lu,\"arc\":%lu}\r\n",
+      (unsigned long)enc_abs_smart_cnt(),
+      (unsigned long)enc_abs_rej_bnd_cnt(),
+      (unsigned long)enc_abs_rej_dir_cnt(),
+      (unsigned long)enc_abs_rej_2thr_cnt(),
+      (unsigned long)enc_abs_rej_3exp_cnt(),
+      (unsigned)enc_abs_filter(),
+      (unsigned long)enc_abs_glitch_cnt(),
+      (unsigned long)enc_abs_resync_cnt(),
+      (unsigned long)enc_abs_cross_cnt());
+  if (n > 0 && n < (int)sizeof(zbuf))
+  {
+    uint8_t usb_ok  = (CDC_Transmit_FS((uint8_t *)zbuf, (uint16_t)n) == USBD_OK) ? 1u : 0u;
+    uint8_t wifi_ok = mc_wifi_send(zbuf, (uint16_t)n);
+    if (usb_ok || wifi_ok)     { mc_enc_diag_req = 0; enc_diag_try = 0; }
+    else if (++enc_diag_try >= 5u) { mc_enc_diag_req = 0; enc_diag_try = 0; }
+  }
+  else
+  {
+    mc_enc_diag_req = 0;
+    enc_diag_try = 0;
+  }
+}
+
 /* Счётчики канала телеметрии: сформировано кадров, ушло по USB, потеряно
    из-за занятого USB (CDC BUSY). В журнале это поля tfr/uok/ubs. */
 static uint32_t telem_frames = 0u;
@@ -2580,6 +2641,7 @@ static void telemetry(void)
     }
 
     if (mc_zone_dump_req) { zones_dump(); return; }
+    if (mc_enc_diag_req)  { enc_diag_dump(); return; }
     if (mc_trip_log_req)  { trip_log_dump(); return; }
 
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
@@ -2606,7 +2668,7 @@ static void telemetry(void)
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
       "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
       "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
-      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu}\r\n",
+      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -2658,7 +2720,7 @@ static void telemetry(void)
       (unsigned long)(proc_max_cyc / 72u),
       (unsigned long)enc_abs_glitch_cnt(), (unsigned long)enc_abs_resync_cnt(),
       (unsigned long)enc_abs_cross_cnt(), (unsigned long)enc_abs_maxstep_d10(),
-      (unsigned long)enc_abs_norange_cnt());
+      (unsigned long)enc_abs_norange_cnt(), (unsigned)enc_abs_filter());
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
     if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;

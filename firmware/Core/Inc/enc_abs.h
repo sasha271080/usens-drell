@@ -41,5 +41,10 @@ uint32_t enc_abs_resync_cnt(void);          /* ars: ресинхронизаци
 uint32_t enc_abs_cross_cnt(void);           /* arc: принятые переходы границы 0/360   */
 uint32_t enc_abs_maxstep_d10(void);         /* amd: макс. |d| шага, 0.1°              */
 uint32_t enc_abs_norange_cnt(void);         /* anr: отсчёты вне in_range              */
+uint32_t enc_abs_smart_cnt(void);           /* умный ресинк принят (ER)               */
+uint32_t enc_abs_rej_bnd_cnt(void);         /* отказ ресинка: не граница 0/360        */
+uint32_t enc_abs_rej_dir_cnt(void);         /* отказ ресинка: не то направление       */
+uint32_t enc_abs_rej_2thr_cnt(void);        /* отказ ресинка: |d| > 2·thr             */
+uint32_t enc_abs_rej_3exp_cnt(void);        /* отказ ресинка: |d| > 3·exp_step+1      */
 
 #endif /* ENC_ABS_H */

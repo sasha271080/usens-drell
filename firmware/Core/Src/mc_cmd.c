@@ -319,6 +319,8 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "ZD", 2)) { mc_zone_dump_req = 1; return; }
   /* EL — выдать журнал аварий: коды, время с запуска, обороты, ток, ШИМ */
   if (match(buf, len, "EL", 2)) { mc_trip_log_req = 1; return; }
+  /* ER — выдать счётчики умного ресинка 0/360 и режим EF (дамп JSON, docs/15) */
+  if (match(buf, len, "ER", 2)) { mc_enc_diag_req = 1; return; }
   /* TD — выдать кольцевую трассу контура: 256 отсчётов с частотой контура
      (225 Гц, ~1.14 с). Уходит ТОЛЬКО в USB CDC строками "T,...": панель
      ESP разбирает поток JSON и на посторонних строках ловит битые кадры,
