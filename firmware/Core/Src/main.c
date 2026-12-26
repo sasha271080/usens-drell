@@ -334,28 +334,28 @@ static void MX_ADC2_Init(void)
   }
 
   sConfig.SamplingTime = ADC_SAMPLETIME_13CYCLES_5;
-  sConfig.Channel = ADC_CHANNEL_0;
+  sConfig.Channel = ADC_CHANNEL_1;
   sConfig.Rank = ADC_REGULAR_RANK_1;
   if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
   {
     Error_Handler();
   }
 
-  sConfig.Channel = ADC_CHANNEL_1;
+  sConfig.Channel = ADC_CHANNEL_2;
   sConfig.Rank = ADC_REGULAR_RANK_2;
   if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
   {
     Error_Handler();
   }
 
-  sConfig.Channel = ADC_CHANNEL_2;
+  sConfig.Channel = ADC_CHANNEL_3;
   sConfig.Rank = ADC_REGULAR_RANK_3;
   if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
   {
     Error_Handler();
   }
 
-  sConfig.Channel = ADC_CHANNEL_3;
+  sConfig.Channel = ADC_CHANNEL_0;
   sConfig.Rank = ADC_REGULAR_RANK_4;
   if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
   {
@@ -369,7 +369,7 @@ static void MX_ADC2_Init(void)
     Error_Handler();
   }
 
-  sConfig.Channel = ADC_CHANNEL_9;
+  sConfig.Channel = ADC_CHANNEL_8;          /* PB0: не дублировать ADC1 IN9 на rank 6 */
   sConfig.Rank = ADC_REGULAR_RANK_6;
   if (HAL_ADC_ConfigChannel(&hadc2, &sConfig) != HAL_OK)
   {
@@ -386,6 +386,9 @@ static void MX_ADC_MultiMode_Init(void)
   {
     Error_Handler();
   }
+
+  /* ADC2 slave also requires EXTTRIG; the HAL multimode start sets it on ADC1. */
+  SET_BIT(hadc2.Instance->CR2, ADC_CR2_EXTTRIG);
 }
 
 /**
