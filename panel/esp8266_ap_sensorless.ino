@@ -1,5 +1,6 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.106    2026-12-24      2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
+   ВЕРСИЯ ПАНЕЛИ 2.107    2026-12-26      2.107: ER сохраняется в erFrame, отдаётся /api/er и пишется в termOut; CSV 151 колонка без изменений
+   2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
    2.105 2026-12-24             2.105: ревью docs/13 — поле зоны min 50 (как в прошивке), подсказка 50..20000; 150 колонок
    2.104 2026-12-24             2.104: ревью 24.12 — лимиты 10000 об/мин (RV/RL/RH/TC), таблица зон 8 (узлы 8000/10000), EF в белом списке; 150 колонок
    2.103 2026-12-23             2.103: drell1 + счётчики диагностики arev — поля agl/ars/arc/amd/anr в CSV; 150 колонок
@@ -165,7 +166,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.106-sens"
+#define FW_VERSION      "2.107-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -244,6 +245,12 @@ static uint32_t tlogMs  = 0;
 static char     calFrame[FRAME_MAX];
 static uint16_t calLen = 0;
 static uint32_t calMs  = 0;
+
+/* --- ER: {"er":[...],"ef":...} — дамп умного ресинка, отдельно от телеметрии --- */
+static char     erFrame[256];
+static uint16_t erLen  = 0;
+static uint32_t erMs   = 0;
+static uint32_t erSeq  = 0;
 
 /* --- сборка кадра из потока --- */
 static char     fbuf[FRAME_MAX];
@@ -540,7 +547,7 @@ canvas{width:100%;height:150px;display:block}
 .ztab td{padding:2px 4px}
 .ztab td:first-child{color:var(--dim);width:18px}
 .ztab input{width:100%;padding:4px 6px;font-size:12px}
-#termOut{font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:130px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap}
+#termOut,#erOut{font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:130px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap}
 #csvBtn.on,#fastBtn.on{background:#3a331d;border-color:var(--warn);color:var(--warn)}
 input[type=range]{width:100%;accent-color:#4aa3ff;margin:4px 0}
 .modgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
@@ -894,6 +901,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="btns">
         <input type="text" id="termIn" placeholder="команда, например KP300" autocomplete="off" style="flex:1 1 200px;min-width:0">
         <button class="pri" id="termGo">Отправить</button>
+        <button id="erBtn" title="ER — дамп счётчиков умного ресинка 0/360">ER</button>
         <button id="csvBtn">Записать CSV</button>
         <button id="fastBtn" title="быстрый след срыва: 32 отсчёта по ~2.2 мс">Срыв</button>
         <select id="pollRate" title="период опроса STM32" style="font:inherit;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:8px 10px">
@@ -903,6 +911,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         </select>
       </div>
       <pre id="termOut">—</pre>
+      <pre id="erOut" title="последний ответ на ER">ER: —</pre>
     </div>
 
     <div class="card wide">
@@ -1701,12 +1710,48 @@ $('termIn').addEventListener('keydown',function(e){
   if(e.key==='Enter') $('termGo').click();
 });
 
-$('termGo').onclick=function(){
+/* ER — отдельный дамп счётчиков ресинка; ловим его по /api/er и
+   показываем в erOut + termOut, не теряя в потоке телеметрии. */
+var termBusy=false;
+function sleepMs(ms){ return new Promise(function(r){ setTimeout(r,ms); }); }
+async function requestEr(){
+  if(termBusy){ termLog('ER: занято, подождите'); return; }
+  termBusy=true;
+  try{
+    var base=0;
+    try{
+      var r0=await fetch('/api/er?t='+Date.now(),{cache:'no-store'});
+      base=parseInt(r0.headers.get('X-Er-Seq')||'0',10)||0;
+    }catch(e){}
+    cmd('ER');
+    termLog('\u2192 ER');
+    var t0=Date.now();
+    while(Date.now()-t0<2500){
+      await sleepMs(150);
+      try{
+        var r=await fetch('/api/er?t='+Date.now(),{cache:'no-store'});
+        var seq=parseInt(r.headers.get('X-Er-Seq')||'0',10)||0;
+        var txt=await r.text();
+        if(seq>base && txt && txt.charCodeAt(0)===123 && txt.indexOf('"er"')>=0){
+          window.lastEr=txt;
+          if($('erOut')) $('erOut').textContent='ER: '+txt;
+          termLog('ER: '+txt);
+          return;
+        }
+      }catch(e){}
+    }
+    termLog('ER: ответа нет — проверь связь/команду');
+  } finally { termBusy=false; }
+}
+var termGo=$('termGo');
+if(termGo) termGo.onclick=function(){
   var v=$('termIn').value.trim();
   if(!v) return;
-  cmd(v); termLog('\u2192 '+v);
   $('termIn').value='';
+  if(v.toUpperCase()==='ER'){ requestEr(); return; }
+  cmd(v); termLog('\u2192 '+v);
 };
+if($('erBtn')) $('erBtn').onclick=requestEr;
 
 $('csvBtn').onclick=function(){
   if(!csvOn){
@@ -2106,10 +2151,16 @@ static void frameFeed(const uint8_t *p, size_t n)
           calMs  = millis();
         }
         /* ER отдаёт {"er":[...],"ef":...} — дамп умного ресинка (docs/15):
-           мимо телеметрии, чтобы не терять кадр опроса (читается с USB). */
+           мимо телеметрии, чтобы не терять кадр опроса; храним для /api/er. */
         else if (flen > 6 && strncmp(fbuf, "{\"er\":", 6) == 0)
         {
-          /* принято */
+          if (flen < (uint16_t)sizeof(erFrame))
+          {
+            memcpy(erFrame, fbuf, (size_t)flen + 1u);
+            erLen = flen;
+            erMs  = millis();
+            erSeq++;
+          }
         }
         else publishFrame();
       }
@@ -2437,6 +2488,20 @@ static void handleTlog()
   web.send(200, "application/json", tlogFrame);
 }
 
+/* ER-дамп: последний кадр {"er":[...],"ef":...} от STM32. X-Er-Seq растёт
+   при каждом новом ER, чтобы браузер не принял старый кадр за ответ на
+   только что отправленную команду. */
+static void handleEr()
+{
+  web.sendHeader("Cache-Control", "no-store");
+  web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.sendHeader("Access-Control-Expose-Headers", "X-Er-Age, X-Er-Seq");
+  web.sendHeader("X-Er-Age", String(erMs ? (millis() - erMs) : 0u));
+  web.sendHeader("X-Er-Seq", String(erSeq));
+  if (erLen == 0) { web.send(200, "application/json", "{}"); return; }
+  web.send(200, "application/json", erFrame);
+}
+
 static void handleCmd()
 {
   lastPollMs = millis();
@@ -2631,6 +2696,7 @@ void setup()
   web.on("/api/info", handleInfo);
   web.on("/api/zones", handleZones);
   web.on("/api/tlog", handleTlog);
+  web.on("/api/er", handleEr);
   web.on("/api/cal", handleCal);
   web.on("/favicon.ico", handleFavicon);
   web.begin();
