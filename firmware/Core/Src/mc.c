@@ -44,7 +44,7 @@ extern TIM_HandleTypeDef htim1;
  *  кадра затирались прямо во время расчёта. Теперь обрабатывается та
  *  половина, в которую DMA в данный момент НЕ пишет.
  * ========================================================================== */
-volatile uint16_t mc_adc_buf[ADC_BUF_LEN];
+volatile uint32_t mc_adc_buf[ADC_BUF_LEN];
 
 static volatile uint8_t  half_ready = 0;
 static volatile uint8_t  full_ready = 0;
@@ -1852,7 +1852,7 @@ static void fast_sample(void)
   fast_prev_duty = duty;
 }
 
-static void process_block(const volatile uint16_t *buf)
+static void process_block(const volatile uint32_t *buf)
 {
   const uint32_t n = ADC_HALF_SETS;
   int64_t sum_sq = 0;
@@ -1864,16 +1864,23 @@ static void process_block(const volatile uint16_t *buf)
   for (uint32_t k = 0; k < n; k++)
   {
     const uint32_t s = ADC_CH_N;
-    int32_t d = (int32_t)buf[k * s + 0] - (int32_t)buf[k * s + 1];
+    const uint32_t pair0 = buf[k * s + 0];
+    const uint32_t pair1 = buf[k * s + 1];
+    const uint32_t pair2 = buf[k * s + 2];
+    const uint32_t pair3 = buf[k * s + 3];
+    const uint32_t abs_pair = buf[k * s + 4];
+    int32_t d = (int32_t)(pair0 & 0xFFFFu) -
+                (int32_t)(pair1 & 0xFFFFu);
     d -= i_offset;                       /* вычитаем калиброванный ноль */
     diff[k] = (int16_t)d;
     dc += d;
     sum_sq += (int64_t)d * d;
-    pot_sum += buf[k * s + 2];
-    cl_sum  += buf[k * s + 3];
-    /* Каналы 4/5 (IN8/IN9, PB0/PB1): VOUTP/VOUTN AMC1311. На этой плате
-       полярность N − P: плюс на входе AMC1311 даёт положительный raw. */
-    abs_sum += (int32_t)buf[k * s + 5] - (int32_t)buf[k * s + 4];
+    pot_sum += pair2 & 0xFFFFu;
+    cl_sum  += pair3 & 0xFFFFu;
+    /* Rank 5 CDR: ADC1 IN8 в младших 16 битах, ADC2 IN9 в старших.
+       Сэмплирование VOUTP/VOUTN начинается одновременно. */
+    abs_sum += (int32_t)((abs_pair >> 16) & 0xFFFFu) -
+               (int32_t)(abs_pair & 0xFFFFu);
 
     int32_t ad = (d < 0) ? -d : d;
     if (ad > peak_raw) peak_raw = ad;
@@ -2902,7 +2909,7 @@ void mc_task(void)
     }
     adc_seq_seen = seq;
 
-    const volatile uint16_t *blk;
+    const volatile uint32_t *blk;
     if (half_ready)      { half_ready = 0; blk = &mc_adc_buf[0]; }
     else                 { full_ready = 0; blk = &mc_adc_buf[ADC_BUF_LEN / 2]; }
 
@@ -3519,7 +3526,11 @@ void mc_init(void)
   telem_last_us = mc_us();
   start_tick    = HAL_GetTick();
 
-  HAL_ADC_Start_DMA(&hadc1, (uint32_t *)mc_adc_buf, ADC_BUF_LEN);
+  if (HAL_ADCEx_MultiModeStart_DMA(&hadc1, (uint32_t *)mc_adc_buf,
+                                   ADC_BUF_LEN) != HAL_OK)
+  {
+    Error_Handler();
+  }
   HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
   __HAL_TIM_MOE_ENABLE(&htim1);
   pwm_apply(0);

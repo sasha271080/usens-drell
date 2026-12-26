@@ -42,14 +42,15 @@
 /* 6 каналов: PA0/PA1 (IN0/IN1) — ток, PA2/PA3 (IN2/IN3) — ручки,
    PB0/PB1 (IN8/IN9) — AMC1311 (VOUTP/VOUTN), вход абсолютного энкодера. */
 #define ADC_CH_N        6u
-/* 42 набора по 6 каналов = 252 преобразования на буфер (504 байта),
-   полублок = 21 набор = 126 преобразований = 273 мкс. */
+/* В dual mode один 32-битный CDR-элемент содержит пару ADC1/ADC2 одного ранга.
+   42 набора по 6 рангов = 252 слова (1008 байт), полублок — 126 слов
+   (21 набор, 273 мкс). */
 #define ADC_SETS        42u
 #define ADC_BUF_LEN     (ADC_SETS * ADC_CH_N)
 #define ADC_HALF_SETS   (ADC_SETS / 2u)
 #define ADC_FULL        4095
 
-#define BLOCK_DT_US     273u    /* полублок: 21 набор x 6 каналов x 26 тактов / 12 МГц */
+#define BLOCK_DT_US     273u    /* 21 набора x 6 рангов x 26 тактов / 12 МГц */
 
 #define PWM_ARR         2400u   /* 30 кГц при 72 МГц */
 #define PWM_MAX         900     /* промилле: 90 % максимального заполнения */
@@ -319,6 +320,6 @@ uint32_t mc_get_enc_gl(uint8_t k);     /* глитчи: 0 таймаут,1 ко�
 const char *mc_cmd_last(void);         /* последняя принятая STM32 строка (для поля kl) */
 uint32_t mc_stack_used(void);        /* фактический максимум стека, байт */
 
-extern volatile uint16_t mc_adc_buf[ADC_BUF_LEN];
+extern volatile uint32_t mc_adc_buf[ADC_BUF_LEN];
 
 #endif /* MC_H */
