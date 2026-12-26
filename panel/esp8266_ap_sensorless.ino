@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.110    2026-12-26      2.110: таймаут опроса /api/data 3000 мс вместо 800 мс (слабый Wi-Fi/долгий ответ не должен рвать опрос)
+   ВЕРСИЯ ПАНЕЛИ 2.111    2026-12-26      2.111: диагностика /api/data по rid — отдельно время заголовков, тела и всего handler (sendHdrUs/sendHdrMaxUs/sendTotalUs/sendTotalMaxUs)
    2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
    2.105 2026-12-24             2.105: ревью docs/13 — поле зоны min 50 (как в прошивке), подсказка 50..20000; 150 колонок
    2.104 2026-12-24             2.104: ревью 24.12 — лимиты 10000 об/мин (RV/RL/RH/TC), таблица зон 8 (узлы 8000/10000), EF в белом списке; 150 колонок
@@ -166,7 +166,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.110-sens"
+#define FW_VERSION      "2.111-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -2391,6 +2391,8 @@ static uint32_t sendUs = 0, sendMaxUs = 0, sendSlow = 0, sendLast = 0, sendLen =
 static uint32_t sendBytes = 0;   /* фактически записано байт в последней отдаче */
 static uint32_t sendRid = 0;     /* rid последнего /api/data (0 — не передан)   */
 static uint32_t sendShort = 0;   /* отдач, где записано меньше lastLen          */
+static uint32_t sendHdrUs = 0, sendHdrMaxUs = 0;     /* время web.send() заголовков */
+static uint32_t sendTotalUs = 0, sendTotalMaxUs = 0; /* всё время handler /api/data */
 /* Последняя медленная (>100 мс) отправка: rid, время, байты, длина, когда.    */
 static uint32_t slowRid = 0, slowUs = 0, slowBytes = 0, slowLen = 0, slowAtMs = 0;
 static uint32_t hcMaxUs = 0;
@@ -2399,6 +2401,7 @@ static void handleData()
 {
   httpReq++;
   lastPollMs = millis();
+  uint32_t ridT0 = micros();              /* всё время handler для sendTotalUs */
   uint32_t rid = 0u;                      /* rid приходит с каждым fetch (2.99) */
   if (web.hasArg("rid"))
   {
@@ -2427,8 +2430,11 @@ static void handleData()
   web.sendHeader("X-Frame-Age", String(ageMs));
   /* Отдаём кадр без копии в String: send(..., lastFrame) неявно создавал
      String на 1.2 КБ каждые 200–300 мс и фрагментировал кучу. */
+  uint32_t tHdr = micros();
   web.setContentLength(lastLen);
   web.send(200, "application/json", "");
+  sendHdrUs = micros() - tHdr;
+  if (sendHdrUs > sendHdrMaxUs) sendHdrMaxUs = sendHdrUs;
   /* 2.99: вместо sendContent — собственная запись кусками, чтобы знать,
      сколько байт реально записано (short write) и привязать отдачу к rid.
      Таймаут по умолчанию тот же (WiFiClient._timeout = 1000 мс); это не
@@ -2452,10 +2458,12 @@ static void handleData()
     }
   }
   sendUs = micros() - tS;
+  sendTotalUs = micros() - ridT0;
   sendBytes = sent;
   sendRid = rid;
   sendLen = lastLen;
   if (sendUs > sendMaxUs) sendMaxUs = sendUs;
+  if (sendTotalUs > sendTotalMaxUs) sendTotalMaxUs = sendTotalUs;
   if (sendUs > 100000u)
   {
     sendSlow++;
@@ -2597,6 +2605,10 @@ static void handleInfo()
   j += httpReq;
   j += ",\"sendUs\":";   j += sendUs;
   j += ",\"sendMaxUs\":"; j += sendMaxUs;
+  j += ",\"sendHdrUs\":"; j += sendHdrUs;
+  j += ",\"sendHdrMaxUs\":"; j += sendHdrMaxUs;
+  j += ",\"sendTotalUs\":"; j += sendTotalUs;
+  j += ",\"sendTotalMaxUs\":"; j += sendTotalMaxUs;
   j += ",\"sendSlow\":"; j += sendSlow;
   j += ",\"sendLast\":"; j += sendLast;
   j += ",\"sendLen\":";  j += sendLen;
