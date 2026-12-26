@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.107    2026-12-26      2.107: ER сохраняется в erFrame, отдаётся /api/er и пишется в termOut; CSV 151 колонка без изменений
+   ВЕРСИЯ ПАНЕЛИ 2.108    2026-12-26      2.108: ER в CSV колонкой er_json отдельной строкой-событием (152 колонки), ожидание ER после отправки команды, обязательный baseline
    2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
    2.105 2026-12-24             2.105: ревью docs/13 — поле зоны min 50 (как в прошивке), подсказка 50..20000; 150 колонок
    2.104 2026-12-24             2.104: ревью 24.12 — лимиты 10000 об/мин (RV/RL/RH/TC), таблица зон 8 (узлы 8000/10000), EF в белом списке; 150 колонок
@@ -166,7 +166,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.107-sens"
+#define FW_VERSION      "2.108-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1253,7 +1253,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat([(j.aang!==undefined?j.aang:''),(j.arpm!==undefined?j.arpm:''),(j.arev!==undefined?j.arev:''),(j.aok!==undefined?j.aok:''),(j.araw!==undefined?j.araw:''),(j.aage!==undefined?j.aage:''),(j.amov!==undefined?j.amov:''),(j.amin!==undefined?j.amin:''),(j.amax!==undefined?j.amax:''),(j.esrc!==undefined?j.esrc:''),(j.stk!==undefined?j.stk:''),(j.pblk!==undefined?j.pblk:''),(j.agl!==undefined?j.agl:''),(j.ars!==undefined?j.ars:''),(j.arc!==undefined?j.arc:''),(j.amd!==undefined?j.amd:''),(j.anr!==undefined?j.anr:''),(j.ef!==undefined?j.ef:'')]).join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat([(j.aang!==undefined?j.aang:''),(j.arpm!==undefined?j.arpm:''),(j.arev!==undefined?j.arev:''),(j.aok!==undefined?j.aok:''),(j.araw!==undefined?j.araw:''),(j.aage!==undefined?j.aage:''),(j.amov!==undefined?j.amov:''),(j.amin!==undefined?j.amin:''),(j.amax!==undefined?j.amax:''),(j.esrc!==undefined?j.esrc:''),(j.stk!==undefined?j.stk:''),(j.pblk!==undefined?j.pblk:''),(j.agl!==undefined?j.agl:''),(j.ars!==undefined?j.ars:''),(j.arc!==undefined?j.arc:''),(j.amd!==undefined?j.amd:''),(j.anr!==undefined?j.anr:''),(j.ef!==undefined?j.ef:''),'']).join(',')+'\n');
     }
     else csvOverflow();
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
@@ -1690,13 +1690,13 @@ function csvOverflow(){
     termLog('CSV: лимит 20000 строк — запись остановлена, нажмите «Стоп и скачать»');
   }
 }
-function csvEvt(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen){
+function csvEvt(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen,er){
   if(!csvOn) return;
   if(csvRows.length>=20000){ csvOverflow(); return; }
   var a=new Array(97);
   for(var k=0;k<97;k++) a[k]='';
   a[0]=(Date.now()/1000).toFixed(2);
-  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat(['','','','','','','','','','','','','','','','','','']).join(',')+'\n');
+  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat(['','','','','','','','','','','','','','','','','','']).concat([csvq(er||'')]).join(',')+'\n');
 }
 
 function termLog(s){
@@ -1711,20 +1711,24 @@ $('termIn').addEventListener('keydown',function(e){
 });
 
 /* ER — отдельный дамп счётчиков ресинка; ловим его по /api/er и
-   показываем в erOut + termOut, не теряя в потоке телеметрии. */
+   показываем в erOut + termOut, не теряя в потоке телеметрии. Если идёт
+   запись CSV, каждый ER пишется отдельной строкой-событием evt=er. */
 var termBusy=false;
 function sleepMs(ms){ return new Promise(function(r){ setTimeout(r,ms); }); }
+async function fetchErSeq(){
+  var r=await fetch('/api/er?t='+Date.now(),{cache:'no-store'});
+  if(!r.ok) throw 0;
+  return parseInt(r.headers.get('X-Er-Seq')||'0',10)||0;
+}
 async function requestEr(){
   if(termBusy){ termLog('ER: занято, подождите'); return; }
   termBusy=true;
   try{
-    var base=0;
-    try{
-      var r0=await fetch('/api/er?t='+Date.now(),{cache:'no-store'});
-      base=parseInt(r0.headers.get('X-Er-Seq')||'0',10)||0;
-    }catch(e){}
-    cmd('ER');
-    termLog('\u2192 ER');
+    var base;
+    try{ base=await fetchErSeq(); }
+    catch(e){ termLog('ER: нет связи с панелью'); return; }
+    var ok=await cmd('ER');
+    if(!ok){ termLog('ER: команда не ушла'); return; }
     var t0=Date.now();
     while(Date.now()-t0<2500){
       await sleepMs(150);
@@ -1736,6 +1740,7 @@ async function requestEr(){
           window.lastEr=txt;
           if($('erOut')) $('erOut').textContent='ER: '+txt;
           termLog('ER: '+txt);
+          if(csvOn) csvEvt('er','','','','','','','','',txt);
           return;
         }
       }catch(e){}
@@ -1763,7 +1768,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago,aang,arpm,arev,aok,araw,aage,amov,amin,amax,esrc,stk,pblk,agl,ars,arc,amd,anr,ef\n';
+  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago,aang,arpm,arev,aok,araw,aage,amov,amin,amax,esrc,stk,pblk,agl,ars,arc,amd,anr,ef,er_json\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
