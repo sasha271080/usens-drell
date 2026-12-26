@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.108    2026-12-26      2.108: ER в CSV колонкой er_json отдельной строкой-событием (152 колонки), ожидание ER после отправки команды, обязательный baseline
+   ВЕРСИЯ ПАНЕЛИ 2.109    2026-12-26      2.109: STA по DHCP (STA_IP="0") для смены подсети, stacode/statry в /api/info, диагностика STA в панели
    2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
    2.105 2026-12-24             2.105: ревью docs/13 — поле зоны min 50 (как в прошивке), подсказка 50..20000; 150 колонок
    2.104 2026-12-24             2.104: ревью 24.12 — лимиты 10000 об/мин (RV/RL/RH/TC), таблица зон 8 (узлы 8000/10000), EF в белом списке; 150 колонок
@@ -166,7 +166,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.108-sens"
+#define FW_VERSION      "2.109-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -208,10 +208,10 @@ static const char AP_SSID[] = "MotorCtrl";static const char AP_PASS[] = "";   /*
 static const char STA_SSID[] = "";   /* имя домашней сети */
 static const char STA_PASS[] = "";
 
-/* --- Статический IP в домашней сети: адрес панели не меняется от DHCP.
-       Шлюз и маска должны совпадать с вашей сетью; адрес брать вне пула
-       DHCP роутера (например, 150 при пуле 100..199). --- */
-static const char STA_IP[]   = "192.168.0.150";
+/* --- IP в домашней сети. "0" = DHCP (адрес выдаёт роутер; смотреть в
+       /api/info по точке доступа и по mDNS motor.local). Для статического
+       адреса впишите IP/шлюз/маску своей сети (адрес вне пула DHCP). --- */
+static const char STA_IP[]   = "0";
 static const char STA_GW[]   = "192.168.0.1";
 static const char STA_MASK[] = "255.255.255.0";
 
@@ -225,6 +225,7 @@ static WiFiClient        bridgeCli;
 
 static bool     staMode   = false;
 static bool     mdnsReady = false;
+static uint16_t staAttempts = 0;   /* попытки подключения к домашней сети */
 
 /* --- последний целый JSON-кадр от STM32 --- */
 static char     lastFrame[FRAME_MAX];
@@ -1516,7 +1517,7 @@ async function info(){
     var j=await (await fetch('/api/info',{cache:'no-store'})).json();
     lastInfo=j; lastInfoMs=diagNow();
     var wifi='Wi-Fi: '+j.mode+' · точка '+j.apip;
-    if(j.mode==='AP+STA') wifi += (j.staip ? (' · сеть '+j.staip) : ' · STA нет связи');
+    if(j.mode==='AP+STA') wifi += (j.staip ? (' · сеть '+j.staip) : (' · STA нет связи'+(j.stacode!==undefined?(' (код '+j.stacode+', попыток '+j.statry+')'):'')));
     if(j.clients) wifi += ' · клиентов '+j.clients;
     if(j.rssi) wifi += ' · '+j.rssi+' dBm';
     $('stWifi').textContent=wifi;
@@ -2563,6 +2564,10 @@ static void handleInfo()
   j += "\",";
   j += "\"sta\":";
   j += (WiFi.status() == WL_CONNECTED) ? 1 : 0;
+  j += ",\"stacode\":";
+  j += (int)WiFi.status();
+  j += ",\"statry\":";
+  j += staAttempts;
   j += ",\"rssi\":";
   j += (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
   j += ",\"clients\":";
@@ -2686,6 +2691,7 @@ void setup()
       mask.fromString(STA_MASK);
       WiFi.config(ip, gw, mask);
     }
+    staAttempts++;
     WiFi.begin(STA_SSID, STA_PASS);
   }
   else
@@ -2744,6 +2750,7 @@ static void wifiTick()
   if ((now - lastTry) > 10000u)
   {
     lastTry = now;
+    staAttempts++;
     WiFi.begin(STA_SSID, STA_PASS);
   }
 }
