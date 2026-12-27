@@ -1446,6 +1446,16 @@ static int32_t  duty_prev_applied = 0;
 static void pwm_apply(uint32_t promille)
 {
   if (promille > PWM_MAX) promille = PWM_MAX;
+  duty_prev_applied = (int32_t)promille;
+  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (promille * PWM_ARR) / 1000u);
+}
+
+/* Замер только штатного выхода контура тока (current_loop -> pwm_apply).
+   Служебные pwm_apply(0) при сбросе/останове/аварии идут мимо замера,
+   но pwm_apply всё равно синхронизирует duty_prev_applied. */
+static void pwm_apply_control(uint32_t promille)
+{
+  if (promille > PWM_MAX) promille = PWM_MAX;
   if (mc_inverter_on && mc_trip == TRIP_NONE && !ol_mode)
   {
     const int32_t dd = (int32_t)promille - duty_prev_applied;
@@ -1459,8 +1469,7 @@ static void pwm_apply(uint32_t promille)
       if (ad > duty_slew_dn_peak) duty_slew_dn_peak = (uint16_t)ad;
     }
   }
-  duty_prev_applied = (int32_t)promille;
-  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (promille * PWM_ARR) / 1000u);
+  pwm_apply(promille);
 }
 
 static uint8_t rst_src = 0;     /* 1=пуск 2=стоп 3=off в цикле 4=init */
@@ -2676,8 +2685,6 @@ static void telemetry(void)
 
     const unsigned dsu = (unsigned)duty_slew_up_peak;
     const unsigned dsd = (unsigned)duty_slew_dn_peak;
-    duty_slew_up_peak = 0u;
-    duty_slew_dn_peak = 0u;
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
       "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,"
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
@@ -2769,10 +2776,12 @@ static void telemetry(void)
 
       /* Двойной буфер: CDC не перезапишет кадр, пока USB передаёт прошлый.
          BUSY = кадр потерян; счётчики показывают, сколько именно. */
+      uint8_t any_sent = 0u;
       telem_frames++;
       if (CDC_Transmit_FS((uint8_t *)sbuf[cur], (uint16_t)len) == USBD_OK)
       {
         usb_tx_ok++;
+        any_sent = 1u;
         jsel ^= 1u;
       }
       else
@@ -2794,6 +2803,15 @@ static void telemetry(void)
       {
         wifi_last_us = mc_us();
         mc_wifi_send(sbuf[cur], (uint16_t)len);
+        any_sent = 1u;
+      }
+      /* Пики сбрасываем только после успешно принятого кадра: если кадр
+         не влез или не ушёл ни по USB, ни в Wi-Fi, сохраняем их до
+         следующей попытки, чтобы не потерять быстрые изменения duty. */
+      if (any_sent)
+      {
+        duty_slew_up_peak = 0u;
+        duty_slew_dn_peak = 0u;
       }
     }
   }
@@ -3365,7 +3383,7 @@ void mc_task(void)
     /* Насыщение тракта: ШИМ в потолке, а ток не догоняет уставку. */
     duty_tract_sat = (mc_duty >= (duty_max - DUTY_SAT_MARGIN_CNT) &&
                       (mc_i_ref - mc_i_meas) > DUTY_SAT_I_LAG_CNT) ? 1u : 0u;
-    pwm_apply(mc_duty);
+    pwm_apply_control(mc_duty);
   }
   }  /* конец while (half_ready || full_ready) */
 
