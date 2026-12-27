@@ -1439,9 +1439,27 @@ static uint32_t current_loop(int32_t i_ref, int32_t i_meas,
 /* ==========================================================================
  *  ШИМ
  * ========================================================================== */
+static uint16_t duty_slew_up_peak = 0u;
+static uint16_t duty_slew_dn_peak = 0u;
+static int32_t  duty_prev_applied = 0;
+
 static void pwm_apply(uint32_t promille)
 {
   if (promille > PWM_MAX) promille = PWM_MAX;
+  if (mc_inverter_on && mc_trip == TRIP_NONE && !ol_mode)
+  {
+    const int32_t dd = (int32_t)promille - duty_prev_applied;
+    if (dd > 0)
+    {
+      if ((uint32_t)dd > duty_slew_up_peak) duty_slew_up_peak = (uint16_t)dd;
+    }
+    else if (dd < 0)
+    {
+      const uint32_t ad = (uint32_t)(-dd);
+      if (ad > duty_slew_dn_peak) duty_slew_dn_peak = (uint16_t)ad;
+    }
+  }
+  duty_prev_applied = (int32_t)promille;
   __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (promille * PWM_ARR) / 1000u);
 }
 
@@ -1870,7 +1888,7 @@ static void process_block(const volatile uint32_t *buf)
     const uint32_t pair3 = buf[k * s + 3];
     const uint32_t abs_pair = buf[k * s + 4];
     int32_t d = (int32_t)(pair0 & 0xFFFFu) -
-                (int32_t)(pair1 & 0xFFFFu);
+                (int32_t)((pair0 >> 16) & 0xFFFFu);
     d -= i_offset;                       /* вычитаем калиброванный ноль */
     diff[k] = (int16_t)d;
     dc += d;
@@ -2656,6 +2674,10 @@ static void telemetry(void)
     if (mc_enc_diag_req)  { enc_diag_dump(); return; }
     if (mc_trip_log_req)  { trip_log_dump(); return; }
 
+    const unsigned dsu = (unsigned)duty_slew_up_peak;
+    const unsigned dsd = (unsigned)duty_slew_dn_peak;
+    duty_slew_up_peak = 0u;
+    duty_slew_dn_peak = 0u;
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
       "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,"
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
@@ -2680,7 +2702,7 @@ static void telemetry(void)
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
       "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
       "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
-      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u}\r\n",
+      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u,\"dsu\":%u,\"dsd\":%u}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -2732,7 +2754,8 @@ static void telemetry(void)
       (unsigned long)(proc_max_cyc / 72u),
       (unsigned long)enc_abs_glitch_cnt(), (unsigned long)enc_abs_resync_cnt(),
       (unsigned long)enc_abs_cross_cnt(), (unsigned long)enc_abs_maxstep_d10(),
-      (unsigned long)enc_abs_norange_cnt(), (unsigned)enc_abs_filter());
+      (unsigned long)enc_abs_norange_cnt(), (unsigned)enc_abs_filter(),
+      dsu, dsd);
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
     if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.111    2026-12-26      2.111: диагностика /api/data по rid — отдельно время заголовков, тела и всего handler (sendHdrUs/sendHdrMaxUs/sendTotalUs/sendTotalMaxUs)
+   ВЕРСИЯ ПАНЕЛИ 2.112    2026-12-27      2.112: колонки dsu/dsd — пиковые скорости нарастания/спада duty за кадр (ед. ШИМ на блок АЦП)
    2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
    2.105 2026-12-24             2.105: ревью docs/13 — поле зоны min 50 (как в прошивке), подсказка 50..20000; 150 колонок
    2.104 2026-12-24             2.104: ревью 24.12 — лимиты 10000 об/мин (RV/RL/RH/TC), таблица зон 8 (узлы 8000/10000), EF в белом списке; 150 колонок
@@ -166,7 +166,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.111-sens"
+#define FW_VERSION      "2.112-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1254,7 +1254,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat([(j.aang!==undefined?j.aang:''),(j.arpm!==undefined?j.arpm:''),(j.arev!==undefined?j.arev:''),(j.aok!==undefined?j.aok:''),(j.araw!==undefined?j.araw:''),(j.aage!==undefined?j.aage:''),(j.amov!==undefined?j.amov:''),(j.amin!==undefined?j.amin:''),(j.amax!==undefined?j.amax:''),(j.esrc!==undefined?j.esrc:''),(j.stk!==undefined?j.stk:''),(j.pblk!==undefined?j.pblk:''),(j.agl!==undefined?j.agl:''),(j.ars!==undefined?j.ars:''),(j.arc!==undefined?j.arc:''),(j.amd!==undefined?j.amd:''),(j.anr!==undefined?j.anr:''),(j.ef!==undefined?j.ef:''),'']).join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat([(j.aang!==undefined?j.aang:''),(j.arpm!==undefined?j.arpm:''),(j.arev!==undefined?j.arev:''),(j.aok!==undefined?j.aok:''),(j.araw!==undefined?j.araw:''),(j.aage!==undefined?j.aage:''),(j.amov!==undefined?j.amov:''),(j.amin!==undefined?j.amin:''),(j.amax!==undefined?j.amax:''),(j.esrc!==undefined?j.esrc:''),(j.stk!==undefined?j.stk:''),(j.pblk!==undefined?j.pblk:''),(j.agl!==undefined?j.agl:''),(j.ars!==undefined?j.ars:''),(j.arc!==undefined?j.arc:''),(j.amd!==undefined?j.amd:''),(j.anr!==undefined?j.anr:''),(j.ef!==undefined?j.ef:''),(j.dsu!==undefined?j.dsu:''),(j.dsd!==undefined?j.dsd:''),'']).join(',')+'\n');
     }
     else csvOverflow();
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
@@ -1697,7 +1697,7 @@ function csvEvt(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen
   var a=new Array(97);
   for(var k=0;k<97;k++) a[k]='';
   a[0]=(Date.now()/1000).toFixed(2);
-  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat(['','','','','','','','','','','','','','','','','','']).concat([csvq(er||'')]).join(',')+'\n');
+  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat(['','','','','','','','','','','','','','','','','','','','']).concat([csvq(er||'')]).join(',')+'\n');
 }
 
 function termLog(s){
@@ -1769,7 +1769,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago,aang,arpm,arev,aok,araw,aage,amov,amin,amax,esrc,stk,pblk,agl,ars,arc,amd,anr,ef,er_json\n';
+  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago,aang,arpm,arev,aok,araw,aage,amov,amin,amax,esrc,stk,pblk,agl,ars,arc,amd,anr,ef,dsu,dsd,er_json\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
