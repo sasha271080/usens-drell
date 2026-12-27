@@ -192,7 +192,7 @@ CSV-шапка/строка синхронизированы.
 #define STALE_MS        1500u
 
 /* Отсчётов АЦП на 1 А. Должно совпадать с I_CNT_PER_A в Core/Inc/mc.h
-   (шунт 0.082 Ом, ACPL-C790 x8.2, Vref 3.3 В, 12 бит -> 834 отсчёта).
+   (шунт 0.082 Ом, AMC1300 x8.2, Vref 3.3 В, 12 бит -> 834 отсчёта).
    Это значение по умолчанию: в панели его можно пересчитать под свой шунт,
    результат хранится в localStorage браузера. */
 static const float I_CNT_PER_A = 834.0f;
@@ -1005,7 +1005,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
 <script>
 var $=function(i){return document.getElementById(i)};
 /* Калибровка тока: 1 А = 4095 * R * G / 3.3 отсчётов.
-   По умолчанию — шунт 0.082 Ом и усиление ACPL-C790 8.2 (Core/Inc/mc.h,
+   По умолчанию — шунт 0.082 Ом и усиление AMC1300 8.2 (Core/Inc/mc.h,
    I_CNT_PER_A = 834). Свои значения хранятся в браузере. */
 var SHUNT=0.082, GAIN=8.2;
 function icnt(){ return 4095*SHUNT*GAIN/3.3; }
