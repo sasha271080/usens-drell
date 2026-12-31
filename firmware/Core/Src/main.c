@@ -81,7 +81,12 @@ static void MX_IWDG_Init(void);
    накопление импульсов и времени, чтобы прерывание было коротким. */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-  if (GPIO_Pin == GPIO_PIN_5) mc_enc_edge();
+  if (GPIO_Pin == GPIO_PIN_5)
+  {
+    if (enc_src == 0u) mc_enc_edge();          /* EA0: импульсный энкодер */
+    else if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_5) != GPIO_PIN_RESET)
+      mc_trigger_edge();                       /* EA1: PB5 = частота курка */
+  }
 }
 
 /* Половина буфера АЦП готова. НОВОЕ: обработка по половинам снимает гонку

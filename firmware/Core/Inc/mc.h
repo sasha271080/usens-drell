@@ -89,6 +89,28 @@
 #define TQ_HOLD_DEF     0u      /* таймаут стоянки под током, мс; 0 = off */
 
 /* ==========================================================================
+ *  РЕЖИМ КУРКА (PB5) ДЛЯ СВЕРЛЕНИЯ
+ *  PB5 при enc_src=1 принимает частоту V→F: 500 Гц покой, ~5400 Гц максимум.
+ *  Курок задаёт предел тока, ПИД скорости работает по MT6701 (EA1).
+ * ========================================================================== */
+#define DRILL_F_OFF_HZ        650u
+#define DRILL_F_ON_HZ         850u
+#define DRILL_F_MAP_HZ        5400u
+#define DRILL_PERIOD_MIN_US   140u
+#define DRILL_PERIOD_MAX_US   3000u
+#define DRILL_TRIG_TIMEOUT_US 25000u
+#define DRILL_ON_DEB_US       25000u
+#define DRILL_OFF_DEB_US      25000u
+#define DRILL_RELEASE_US      100000u
+#define DRILL_START_TIMEOUT_US 1500000u
+#define DRILL_SETTLE_MS       400u
+#define DRILL_SETTLE_CONFIRM_US 300000u
+#define DRILL_IDLE_MARGIN_MIN 100u
+#define DRILL_I_FLOOR_DEF     458u    /* ~0.55 А: минимальный ток раскрутки */
+#define DRILL_I_START_DEF     700u    /* ~0.84 А: стартовый предел           */
+#define DRILL_AUTOSTOP_MS_DEF 350u
+
+/* ==========================================================================
  *  2. ТЕМП РАБОТЫ КОНТУРОВ
  *    - контур тока и защиты      : каждый тик, ~3.6 кГц
  *    - контур скорости           : каждый speed_loop_div-й тик (SL, рабочее 2 → 554 мкс ≈ 1.8 кГц)
@@ -114,6 +136,16 @@ extern volatile uint32_t enc_win_us;
 /* ==========================================================================
  *  3. ЗАЩИТЫ
  * ========================================================================== */
+typedef enum
+{
+  DRILL_OFF      = 0,
+  DRILL_START    = 1,
+  DRILL_SETTLE   = 2,
+  DRILL_RUN      = 3,
+  DRILL_STALL    = 4,   /* ожидание подтверждения заклинивания */
+  DRILL_AUTOSTOP = 5    /* защёлка останова до отпускания курка */
+} drill_state_t;
+
 typedef enum
 {
   TRIP_NONE      = 0,
@@ -241,6 +273,23 @@ extern volatile uint32_t tq_imax;      /* TM — свой предел тока 
 extern volatile uint32_t tq_floor;     /* TF — ток трогания          */
 extern volatile uint32_t tq_hold_ms;   /* TS — таймаут стоянки       */
 
+/* --- режим курка / drill (PB5 + MT6701) --- */
+extern volatile uint8_t  drill_mode;        /* DR1/DR0 */
+extern volatile uint8_t  drill_state;       /* drill_state_t */
+extern volatile uint8_t  drill_request;     /* запрос выхода в контроллер */
+extern volatile uint8_t  drill_trig_valid;  /* частота PB5 валидна */
+extern volatile uint8_t  drill_autostop_en; /* DS1/DS0 */
+extern volatile uint8_t  drill_idle_valid;  /* оценка I_idle достоверна */
+extern volatile uint8_t  drill_stop_reason; /* 0 нет, 1 stall, 2 start timeout, 3 trip */
+extern volatile uint16_t drill_freq_hz;     /* f_trigger, Гц */
+extern volatile uint16_t drill_i_limit;     /* действующий предел, отсчёты */
+extern volatile uint16_t drill_i_floor;     /* DF — минимальный предел */
+extern volatile uint16_t drill_i_start;     /* DP — стартовый предел */
+extern volatile uint16_t drill_i_idle_est;  /* адаптивная оценка I_idle */
+extern volatile uint16_t drill_auto_stop_ms;/* DT — время подтверждения stall */
+extern volatile uint16_t drill_state_ms;    /* время в состоянии, мс */
+extern volatile uint16_t drill_stall_ms;    /* накопленный таймер stall, мс */
+
 /* --- форсаж (наброс нагрузки) --- */
 extern volatile uint32_t boost_time_ms;  /* BT — длительность форсажа, мс */
 
@@ -292,6 +341,9 @@ extern volatile uint32_t last_cmd_ms;
 void     mc_init(void);
 void     mc_tim2_overflow(void);
 void     mc_enc_edge(void);
+void     mc_trigger_edge(void);            /* PB5: нарастающий фронт f_trigger при EA1 */
+void     mc_drill_reset(void);             /* сброс состояния drill без смены параметров */
+void     mc_drill_set_mode(uint8_t on);    /* DR1/DR0: переключение режима курка */
 void     mc_enc_src_set(uint8_t src);      /* EA0/EA1: 0=PB5, 1=MT6701 (на стоянке) */
 void     mc_adc_half(void);
 void     mc_adc_full(void);

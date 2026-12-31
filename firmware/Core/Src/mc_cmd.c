@@ -163,7 +163,65 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      Переключать только на остановленном инверторе (как UZ/US в старом usens). */
   if (match(buf, len, "EA", 2) && len >= 3)
   {
-    if (!mc_inverter_on) mc_enc_src_set((buf[2] == '1') ? 1u : 0u);
+    if (!mc_inverter_on)
+    {
+      uint8_t src = (buf[2] == '1') ? 1u : 0u;
+      if (src == 0u && drill_mode) mc_drill_set_mode(0u);
+      mc_enc_src_set(src);
+    }
+    return;
+  }
+
+  /* DR1/DR0 — режим курка (PB5 = частота, MT6701 = обороты).
+     Включать только на остановленном инверторе и только при EA1. */
+  if (match(buf, len, "DR", 2) && len >= 3)
+  {
+    if (buf[2] == '1')
+    {
+      if (!mc_inverter_on && enc_src == 1u)
+      {
+        ol_mode = 0; ol_duty = 0;
+        tq_mode = 0;
+        mc_drill_set_mode(1u);
+      }
+    }
+    else if (!mc_inverter_on)
+    {
+      mc_drill_set_mode(0u);
+    }
+    return;
+  }
+
+  /* DS1/DS0 — разрешение автостопа заклинивания (только на стоянке). */
+  if (match(buf, len, "DS", 2) && len >= 3)
+  {
+    if (!mc_inverter_on) drill_autostop_en = (buf[2] == '1') ? 1u : 0u;
+    return;
+  }
+
+  /* DT<мс> — выдержка подтверждения заклинивания, 100..5000 мс. */
+  if (match(buf, len, "DT", 2) && parse_u32(buf, len, 2, &v))
+  {
+    if (!mc_inverter_on && v >= 100 && v <= 5000)
+      drill_auto_stop_ms = (uint16_t)v;
+    return;
+  }
+
+  /* DF<отсчёты> — минимальный предел тока (I_floor), 100..3000. */
+  if (match(buf, len, "DF", 2) && parse_u32(buf, len, 2, &v))
+  {
+    if (!mc_inverter_on && v >= 100 && v <= 3000 &&
+        v <= (int32_t)drill_i_start)
+      drill_i_floor = (uint16_t)v;
+    return;
+  }
+
+  /* DP<отсчёты> — стартовый предел тока (I_start), 100..3000. */
+  if (match(buf, len, "DP", 2) && parse_u32(buf, len, 2, &v))
+  {
+    if (!mc_inverter_on && v >= 100 && v <= 3000 &&
+        v >= (int32_t)drill_i_floor)
+      drill_i_start = (uint16_t)v;
     return;
   }
   /* AZ<raw>, AS<span> — калибровка абсолютного энкодера MT6701 (enc_abs):
@@ -226,7 +284,15 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      обычный режим и мотор дёрнулся бы на пуске. */
   if (match(buf, len, "OL", 2) && len >= 3)
   {
-    if (buf[2] == '1') { ol_mode = 1; ol_duty = 0; ol_pot = 0; }
+    if (buf[2] == '1')
+    {
+      if (drill_mode)
+      {
+        if (mc_inverter_on) return;
+        mc_drill_set_mode(0u);
+      }
+      ol_mode = 1; ol_duty = 0; ol_pot = 0;
+    }
     else               { ol_mode = 0; ol_duty = 0; }
     return;
   }
@@ -247,7 +313,15 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      Взаимоисключающ с OL: там контуров нет вообще. */
   if (match(buf, len, "TQ", 2) && len >= 3)
   {
-    if (buf[2] == '1') { tq_mode = 1; ol_mode = 0; ol_duty = 0; }
+    if (buf[2] == '1')
+    {
+      if (drill_mode)
+      {
+        if (mc_inverter_on) return;
+        mc_drill_set_mode(0u);
+      }
+      tq_mode = 1; ol_mode = 0; ol_duty = 0;
+    }
     else                 tq_mode = 0;
     return;
   }

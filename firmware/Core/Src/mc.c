@@ -705,6 +705,95 @@ volatile uint32_t tq_imax    = 0;        /* 0 = брать current_limit_set */
 volatile uint32_t tq_floor   = TQ_FLOOR_DEF;
 volatile uint32_t tq_hold_ms = TQ_HOLD_DEF;
 
+/* --- РЕЖИМ КУРКА (PB5 + MT6701) ------------------------------------------ */
+volatile uint8_t  drill_mode        = 0u;
+volatile uint8_t  drill_state       = DRILL_OFF;
+volatile uint8_t  drill_request     = 0u;
+volatile uint8_t  drill_trig_valid  = 0u;
+volatile uint8_t  drill_autostop_en = 0u;
+volatile uint8_t  drill_idle_valid  = 0u;
+volatile uint8_t  drill_stop_reason = 0u;
+volatile uint16_t drill_freq_hz     = 0u;
+volatile uint16_t drill_i_limit     = 0u;
+volatile uint16_t drill_i_floor     = DRILL_I_FLOOR_DEF;
+volatile uint16_t drill_i_start     = DRILL_I_START_DEF;
+volatile uint16_t drill_i_idle_est  = 0u;
+volatile uint16_t drill_auto_stop_ms = DRILL_AUTOSTOP_MS_DEF;
+volatile uint16_t drill_state_ms    = 0u;
+volatile uint16_t drill_stall_ms    = 0u;
+
+static volatile uint32_t trig_last_us   = 0u;
+static volatile uint16_t trig_period_us = 0u;
+static volatile uint8_t  trig_good      = 0u;
+static volatile uint8_t  trig_have      = 0u;
+
+static uint32_t drill_state_us       = 0u;
+static uint32_t drill_stall_us       = 0u;
+static uint32_t drill_debounce_us    = 0u;
+static uint32_t drill_off_us         = 0u;
+static uint32_t drill_confirm_us     = 0u;
+static uint32_t drill_idle_us        = 0u;
+static uint32_t drill_rpm_pause_us   = 0u;
+static uint16_t drill_idle_rpm       = 0u;
+
+/* PB5, нарастающий фронт при enc_src=1: только измерение периода курка. */
+void mc_trigger_edge(void)
+{
+  uint32_t now = mc_us();
+  if (trig_have)
+  {
+    uint32_t d = now - trig_last_us;
+    if (d >= DRILL_PERIOD_MIN_US && d <= DRILL_PERIOD_MAX_US)
+    {
+      trig_period_us = (uint16_t)d;
+      if (trig_good < 3u) trig_good++;
+    }
+    else
+    {
+      trig_good = 0u;
+      trig_period_us = 0u;
+    }
+  }
+  trig_last_us = now;
+  trig_have = 1u;
+}
+
+static void drill_reset_internal(void)
+{
+  drill_state = DRILL_OFF;
+  drill_request = 0u;
+  drill_i_limit = 0u;
+  drill_trig_valid = 0u;
+  drill_freq_hz = 0u;
+  drill_idle_valid = 0u;
+  drill_i_idle_est = 0u;
+  drill_stop_reason = 0u;
+  drill_state_us = 0u;
+  drill_stall_us = 0u;
+  drill_debounce_us = 0u;
+  drill_off_us = 0u;
+  drill_confirm_us = 0u;
+  drill_idle_us = 0u;
+  drill_rpm_pause_us = 0u;
+  drill_idle_rpm = 0u;
+  drill_state_ms = 0u;
+  drill_stall_ms = 0u;
+  trig_have = 0u;
+  trig_good = 0u;
+  trig_period_us = 0u;
+}
+
+void mc_drill_reset(void)
+{
+  drill_reset_internal();
+}
+
+void mc_drill_set_mode(uint8_t on)
+{
+  drill_mode = on ? 1u : 0u;
+  drill_reset_internal();
+}
+
 /* СЫРОЕ задание с PA3, без пола CN. В режиме оборотов пол нужен, в тяге
    он превращает ручку в неотпускаемую педаль: ток не уходит в ноль. */
 static volatile uint32_t tq_pot_raw = 0;
@@ -1513,6 +1602,9 @@ void mc_enc_src_set(uint8_t src)
   src = src ? 1u : 0u;
   if (enc_src == src) return;
   enc_src = src;
+  trig_have = 0u;
+  trig_good = 0u;
+  trig_period_us = 0u;
   enc_reset_state();        /* импульсный энкодер PB5 */
   enc_abs_reset();          /* абсолютный MT6701 */
   enc_moved = 0u;
@@ -2005,6 +2097,312 @@ void mc_trace_arm(void)
    добавят или тип поменяют — сборка упадёт здесь, а не на нехватке памяти. */
 typedef char loop_trace_size_check[(sizeof(LoopTrace_t) == 16u) ? 1 : -1];
 
+/* ==========================================================================
+ *  РЕЖИМ КУРКА: частота PB5, состояния, предел тока, адаптивный idle
+ * ========================================================================== */
+static void trigger_update(void)
+{
+  uint32_t now = mc_us();
+  uint32_t pm = __get_PRIMASK();
+  __disable_irq();
+  uint32_t last = trig_last_us;
+  uint16_t period = trig_period_us;
+  uint8_t good = trig_good;
+  uint8_t have = trig_have;
+  if (!pm) __enable_irq();
+
+  uint32_t age = now - last;
+  uint8_t valid = 0u;
+  if (enc_src && have && good >= 3u &&
+      period >= DRILL_PERIOD_MIN_US && period <= DRILL_PERIOD_MAX_US &&
+      age <= DRILL_TRIG_TIMEOUT_US)
+    valid = 1u;
+
+  drill_trig_valid = valid;
+  drill_freq_hz = valid ? (uint16_t)(1000000UL / (uint32_t)period) : 0u;
+}
+
+static uint32_t drill_base_limit(void)
+{
+  uint32_t b = drill_i_floor;
+  if (drill_idle_valid)
+  {
+    uint32_t margin = (uint32_t)drill_i_idle_est / 5u;
+    if (margin < DRILL_IDLE_MARGIN_MIN) margin = DRILL_IDLE_MARGIN_MIN;
+    b = (uint32_t)drill_i_idle_est + margin;
+    if (b < drill_i_floor) b = drill_i_floor;
+  }
+  if (b > current_limit_set) b = current_limit_set;
+  return b;
+}
+
+static void drill_update(uint32_t dt_us)
+{
+  trigger_update();
+
+  if (!drill_mode)
+  {
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    return;
+  }
+  if (!enc_src)
+  {
+    drill_state = DRILL_OFF;
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    return;
+  }
+
+  uint32_t set_u = (mc_rpm_set < 0) ? (uint32_t)(-mc_rpm_set) : (uint32_t)mc_rpm_set;
+  uint32_t rpm_u = (mc_rpm_meas < 0) ? (uint32_t)(-mc_rpm_meas) : (uint32_t)mc_rpm_meas;
+  uint8_t pressed = (drill_trig_valid && drill_freq_hz >= DRILL_F_ON_HZ) ? 1u : 0u;
+  uint8_t released = (!drill_trig_valid || drill_freq_hz <= DRILL_F_OFF_HZ) ? 1u : 0u;
+
+  if (drill_rpm_pause_us > dt_us) drill_rpm_pause_us -= dt_us;
+  else drill_rpm_pause_us = 0u;
+
+  if (drill_state == DRILL_OFF || drill_state == DRILL_AUTOSTOP)
+  {
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    drill_stall_us = 0u;
+    drill_confirm_us = 0u;
+
+    if (drill_state == DRILL_AUTOSTOP)
+    {
+      if (released)
+      {
+        drill_off_us += dt_us;
+        if (drill_off_us >= DRILL_RELEASE_US)
+        {
+          drill_state = DRILL_OFF;
+          drill_off_us = 0u;
+          drill_debounce_us = 0u;
+          drill_stop_reason = 0u;
+        }
+      }
+      else drill_off_us = 0u;
+      return;
+    }
+
+    if (pressed)
+    {
+      drill_debounce_us += dt_us;
+      if (drill_debounce_us >= DRILL_ON_DEB_US)
+      {
+        drill_state = DRILL_START;
+        drill_state_us = 0u;
+        drill_confirm_us = 0u;
+        drill_stall_us = 0u;
+        drill_debounce_us = 0u;
+        drill_off_us = 0u;
+        drill_stop_reason = 0u;
+        drill_idle_valid = 0u;
+        drill_idle_us = 0u;
+        drill_idle_rpm = 0u;
+      }
+    }
+    else drill_debounce_us = 0u;
+    return;
+  }
+
+  if (mc_trip != TRIP_NONE)
+  {
+    drill_state = DRILL_AUTOSTOP;
+    drill_stop_reason = 3u;
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    drill_state_us = 0u;
+    drill_off_us = 0u;
+    drill_stall_us = 0u;
+    return;
+  }
+
+  if (released) drill_off_us += dt_us;
+  else drill_off_us = 0u;
+  if (drill_off_us >= DRILL_OFF_DEB_US)
+  {
+    drill_state = DRILL_OFF;
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    drill_state_us = 0u;
+    drill_stall_us = 0u;
+    drill_confirm_us = 0u;
+    drill_off_us = 0u;
+    return;
+  }
+
+  drill_request = 1u;
+  drill_state_us += dt_us;
+  drill_state_ms = (drill_state_us / 1000u > 65535u) ? 65535u : (uint16_t)(drill_state_us / 1000u);
+
+  /* Смена rpm_set — старая оценка idle недействительна; 300 мс не ловим stall. */
+  if (drill_idle_rpm == 0u)
+  {
+    drill_idle_rpm = (set_u > 65535u) ? 65535u : (uint16_t)set_u;
+  }
+  else
+  {
+    int32_t df = (int32_t)set_u - (int32_t)drill_idle_rpm;
+    if (df < 0) df = -df;
+    int32_t th = (int32_t)set_u / 20;
+    if (th < 200) th = 200;
+    if (df > th)
+    {
+      drill_idle_rpm = (set_u > 65535u) ? 65535u : (uint16_t)set_u;
+      drill_idle_valid = 0u;
+      drill_idle_us = 0u;
+      drill_rpm_pause_us = 300000u;
+    }
+  }
+
+  uint32_t base = drill_base_limit();
+  uint32_t imax = current_limit_set;
+  uint32_t lim = base;
+  if (lim > imax) lim = imax;
+
+  if (drill_state == DRILL_START)
+  {
+    if ((uint32_t)drill_i_start > lim) lim = (uint32_t)drill_i_start;
+    if (lim > imax) lim = imax;
+    drill_i_limit = (uint16_t)lim;
+
+    uint32_t thr = set_u / 5u;
+    if (thr < 150u) thr = 150u;
+    if (rpm_u >= thr) drill_confirm_us += dt_us;
+    else drill_confirm_us = 0u;
+
+    if (drill_confirm_us >= 100000u)
+    {
+      drill_state = DRILL_SETTLE;
+      drill_state_us = 0u;
+      drill_confirm_us = 0u;
+    }
+    else if (drill_state_us >= DRILL_START_TIMEOUT_US)
+    {
+      drill_state = DRILL_AUTOSTOP;
+      drill_stop_reason = 2u;
+      drill_request = 0u;
+      drill_i_limit = 0u;
+      drill_state_us = 0u;
+      drill_off_us = 0u;
+      drill_stall_us = 0u;
+      return;
+    }
+  }
+  else if (drill_state == DRILL_SETTLE)
+  {
+    if ((uint32_t)drill_i_start > base)
+    {
+      const uint32_t tsettle = DRILL_SETTLE_MS * 1000u;
+      uint32_t rem = (drill_state_us < tsettle) ? (tsettle - drill_state_us) : 0u;
+      lim = base + (((uint32_t)drill_i_start - base) * rem) / tsettle;
+    }
+    if (lim > imax) lim = imax;
+    drill_i_limit = (uint16_t)lim;
+
+    int32_t err = (int32_t)mc_rpm_set - (int32_t)mc_rpm_meas;
+    if (err < 0) err = -err;
+    int32_t band = (int32_t)set_u / 10;
+    if (band < 50) band = 50;
+    if (err <= band) drill_confirm_us += dt_us;
+    else drill_confirm_us = 0u;
+
+    if (((drill_state_us >= DRILL_SETTLE_MS * 1000u) &&
+         (drill_confirm_us >= DRILL_SETTLE_CONFIRM_US)) ||
+        (drill_state_us >= DRILL_START_TIMEOUT_US))
+    {
+      drill_state = DRILL_RUN;
+      drill_state_us = 0u;
+      drill_confirm_us = 0u;
+    }
+  }
+  else
+  {
+    /* RUN: линейная карта частоты курка в предел тока. */
+    uint32_t x = 0u;
+    if (drill_freq_hz > DRILL_F_ON_HZ) x = (uint32_t)(drill_freq_hz - DRILL_F_ON_HZ);
+    const uint32_t fspan = (uint32_t)(DRILL_F_MAP_HZ - DRILL_F_ON_HZ);
+    if (x > fspan) x = fspan;
+    if (imax > base) lim = base + (x * (imax - base)) / fspan;
+    else lim = base;
+    if (lim > imax) lim = imax;
+    drill_i_limit = (uint16_t)lim;
+
+    /* Адаптивная оценка I_idle: медленно, только в установившемся RUN. */
+    if (drill_idle_us < 0x80000000u) drill_idle_us += dt_us;
+    if (drill_idle_us >= 20000u)
+    {
+      drill_idle_us = 0u;
+      uint32_t duty_cap = (duty_lim_pct > 0u)
+                        ? ((uint32_t)PWM_MAX * (uint32_t)duty_lim_pct) / 100u
+                        : (uint32_t)PWM_MAX;
+      int32_t err = (int32_t)mc_rpm_set - (int32_t)mc_rpm_meas;
+      if (err < 0) err = -err;
+      int32_t band = (int32_t)set_u / 10;
+      if (band < 50) band = 50;
+      int32_t id = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
+      if (mc_inverter_on && drill_trig_valid && err <= band &&
+          mc_duty < (duty_cap * 80u) / 100u &&
+          (uint32_t)id < (lim * 90u) / 100u)
+      {
+        if (!drill_idle_valid)
+        {
+          uint32_t e = (uint32_t)id;
+          if (e < drill_i_floor) e = drill_i_floor;
+          if (e > imax) e = imax;
+          drill_i_idle_est = (uint16_t)e;
+          drill_idle_valid = 1u;
+        }
+        else
+        {
+          int32_t est = (int32_t)drill_i_idle_est;
+          est += ((int32_t)id - est) / 256;
+          if (est < 0) est = 0;
+          if ((uint32_t)est > imax) est = (int32_t)imax;
+          drill_i_idle_est = (uint16_t)est;
+        }
+      }
+    }
+
+    /* STALL: низкие обороты + ток у предела + нагрузка/ШИМ, выдержка. */
+    uint8_t pending = 0u;
+    if (drill_autostop_en && drill_rpm_pause_us == 0u)
+    {
+      uint32_t stall_rpm = (set_u * 30u) / 100u;
+      if (stall_rpm < 200u) stall_rpm = 200u;
+      uint32_t duty_cap = (duty_lim_pct > 0u)
+                        ? ((uint32_t)PWM_MAX * (uint32_t)duty_lim_pct) / 100u
+                        : (uint32_t)PWM_MAX;
+      int32_t id = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
+      int32_t ir = (mc_i_ref < 0) ? -mc_i_ref : mc_i_ref;
+      uint8_t low_rpm = (rpm_u < stall_rpm) ? 1u : 0u;
+      uint8_t load = ((uint32_t)id >= (lim * 70u) / 100u) &&
+                     (((uint32_t)ir >= (lim * 80u) / 100u) ||
+                      (mc_duty >= (duty_cap * 70u) / 100u));
+      if (low_rpm && load) pending = 1u;
+    }
+
+    if (pending) drill_stall_us += dt_us;
+    else drill_stall_us = 0u;
+
+    if (drill_stall_us >= (uint32_t)drill_auto_stop_ms * 1000u)
+    {
+      drill_state = DRILL_AUTOSTOP;
+      drill_stop_reason = 1u;
+      drill_request = 0u;
+      drill_i_limit = 0u;
+      drill_state_us = 0u;
+      drill_off_us = 0u;
+      drill_stall_us = 0u;
+      return;
+    }
+  }
+
+  drill_stall_ms = (drill_stall_us / 1000u > 65535u) ? 65535u : (uint16_t)(drill_stall_us / 1000u);
+}
+
 static void speed_and_limits(uint32_t dt_us)
 {
   /* --- Источник скорости (SP0): импульсный PB5 или абсолютный MT6701 -----
@@ -2036,7 +2434,12 @@ static void speed_and_limits(uint32_t dt_us)
   /* --- Действующий порог тока ------------------------------------------ */
   uint32_t now = HAL_GetTick();
   uint32_t lim;
-  if (tq_mode)
+  if (drill_mode)
+  {
+    lim = drill_i_limit;
+    if (lim > current_limit_set) lim = current_limit_set;
+  }
+  else if (tq_mode)
   {
     lim = tq_imax ? tq_imax : current_limit_set;
   }
@@ -2062,7 +2465,7 @@ static void speed_and_limits(uint32_t dt_us)
   {
     boost_rest = (boost_rest > dt_us) ? boost_rest - dt_us : 0;
   }
-  else if (boost_time_ms > 0 && !tq_mode && err_abs > mc_rpm_set / 4 &&
+  else if (boost_time_ms > 0 && !tq_mode && !drill_mode && err_abs > mc_rpm_set / 4 &&
            mc_i_meas > (int32_t)(lim * 7 / 10))
   {
     boost_us += dt_us;
@@ -2446,6 +2849,12 @@ static void button_task(void)
   /* Выход заперт до UL1: тумблер и ON не действуют. */
   if (!mc_armed) next = 0;
 
+  /* Drill-режим: курок является запросом пуска/останова. UL/защиты остаются. */
+  if (drill_mode)
+  {
+    next = (drill_request && mc_armed && !ol_mode && inverter_sw != 2u) ? 1u : 0u;
+  }
+
   /* Новый пуск — только по фронту запроса, а не по его уровню. После
      аппаратного срыва mc_inverter_on уже 0, а тумблер может остаться
      включённым: без проверки фронта цикл снова поднимал бы MOE и пускал
@@ -2685,6 +3094,12 @@ static void telemetry(void)
 
     const unsigned dsu = (unsigned)duty_slew_up_peak;
     const unsigned dsd = (unsigned)duty_slew_dn_peak;
+    uint32_t trig_age_us = mc_us() - trig_last_us;
+    if (trig_age_us > 65535000u) trig_age_us = 65535000u;
+    const unsigned long trig_age_ms = (unsigned long)(trig_age_us / 1000u);
+    const unsigned drill_flags = (unsigned)((drill_mode ? 1u : 0u) |
+                                            (drill_request ? 2u : 0u) |
+                                            (drill_idle_valid ? 4u : 0u));
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
       "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,"
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
@@ -2709,7 +3124,7 @@ static void telemetry(void)
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
       "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
       "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
-      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u,\"dsu\":%u,\"dsd\":%u}\r\n",
+      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u,\"dsu\":%u,\"dsd\":%u",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -2764,8 +3179,33 @@ static void telemetry(void)
       (unsigned long)enc_abs_norange_cnt(), (unsigned)enc_abs_filter(),
       dsu, dsd);
 
+    /* Хвост режима курка — отдельным вызовом: меньше аргументов на стеке
+       у основного snprintf (в Debug O0 кадр телеметрии и так самый глубокий). */
+    if (len < 0 || len >= (int)sizeof(sbuf[0]))
+    {
+      telem_fmt_over++;
+      len = -1;
+    }
+    else
+    {
+      int len2 = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+        ",\"dr\":%u,\"dst\":%u,\"ftg\":%u,\"ftv\":%u,\"fper\":%u,\"fta\":%lu,"
+        "\"ipl\":%u,\"iid\":%u,\"stm\":%u,\"ase\":%u,\"asm\":%u,\"srs\":%u,\"dfl\":%u}\r\n",
+        (unsigned)drill_mode, (unsigned)drill_state, (unsigned)drill_freq_hz,
+        (unsigned)drill_trig_valid, (unsigned)trig_period_us, trig_age_ms,
+        (unsigned)drill_i_limit, (unsigned)drill_i_idle_est,
+        (unsigned)drill_stall_ms, (unsigned)drill_autostop_en,
+        (unsigned)drill_auto_stop_ms, (unsigned)drill_stop_reason,
+        drill_flags);
+      if (len2 < 0 || len + len2 >= (int)sizeof(sbuf[0]))
+      {
+        telem_fmt_over++;
+        len = -1;
+      }
+      else len += len2;
+    }
+
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
-    if (len < 0 || len >= (int)sizeof(sbuf[0])) telem_fmt_over++;
 
     if (len > 0 && len < (int)sizeof(sbuf[0]))
     {
@@ -2967,6 +3407,7 @@ void mc_task(void)
       const uint32_t dtc = DWT->CYCCNT - cyc0;
       if (dtc > proc_max_cyc) proc_max_cyc = dtc;
     }
+    drill_update(dt_us);
     button_task();
 
   /* --- стоп ручкой в ноль: до speed_and_limits(), чтобы сброс/подавление
