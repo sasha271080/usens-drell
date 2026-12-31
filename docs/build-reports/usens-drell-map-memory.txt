@@ -29,3 +29,7 @@
 .su (static frame) ключевых функций: telemetry 680 Б, mc_task 136 Б, button_task 32 Б,
 drill_update 128 Б, speed_and_limits 192 Б, trigger_update 40 Б, process_block 168 Б.
 Это кадры самих функций; вложенные вызовы libc (snprintf) и прерывания в .su не входят.
+
+Монитор mc_stack_used() заливает область от _ebss + 0x100 до _estack (1096 Б по текущему map)
+и не затрагивает зарезервированный heap; это шире прежних 1024 Б. Фактический максимум
+стекa с libc и IRQ всё равно измеряется на стенде через поле stk.

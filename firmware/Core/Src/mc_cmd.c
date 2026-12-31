@@ -173,29 +173,35 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      Переключать только на остановленном инверторе (как UZ/US в старом usens). */
   if (match(buf, len, "EA", 2) && len >= 3)
   {
-    if (!mc_inverter_on)
+    uint8_t src = (buf[2] == '1') ? 1u : 0u;
+    if (src != enc_src)
     {
-      uint8_t src = (buf[2] == '1') ? 1u : 0u;
-      if (src == 0u && drill_mode) mc_drill_set_mode(0u);
+      if (!mc_motor_stopped()) return;
+      if (drill_mode && src == 0u)
+      {
+        if (!mc_drill_exit_allowed()) return;
+        mc_drill_set_mode(0u);
+      }
       mc_enc_src_set(src);
     }
     return;
   }
 
   /* DR1/DR0 — режим курка (PB5 = частота, MT6701 = обороты).
-     Включать только на остановленном инверторе и только при EA1. */
+     Включать только на остановленном вале и только при EA1. Выход — через
+     общий interlock: состояние OFF, курок отпущен, PB4 ВЫКЛ, вал стоит. */
   if (match(buf, len, "DR", 2) && len == 3 && (buf[2] == '0' || buf[2] == '1'))
   {
     if (buf[2] == '1')
     {
-      if (!mc_inverter_on && enc_src == 1u)
+      if (mc_motor_stopped() && enc_src == 1u)
       {
         ol_mode = 0; ol_duty = 0;
         tq_mode = 0;
         mc_drill_set_mode(1u);
       }
     }
-    else if (!mc_inverter_on)
+    else if (drill_mode && mc_drill_exit_allowed())
     {
       mc_drill_set_mode(0u);
     }
@@ -296,9 +302,10 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   {
     if (buf[2] == '1')
     {
+      if (!mc_motor_stopped()) return;
       if (drill_mode)
       {
-        if (mc_inverter_on) return;
+        if (!mc_drill_exit_allowed()) return;
         mc_drill_set_mode(0u);
       }
       ol_mode = 1; ol_duty = 0; ol_pot = 0;
@@ -325,9 +332,10 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   {
     if (buf[2] == '1')
     {
+      if (!mc_motor_stopped()) return;
       if (drill_mode)
       {
-        if (mc_inverter_on) return;
+        if (!mc_drill_exit_allowed()) return;
         mc_drill_set_mode(0u);
       }
       tq_mode = 1; ol_mode = 0; ol_duty = 0;

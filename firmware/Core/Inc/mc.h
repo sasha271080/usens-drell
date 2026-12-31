@@ -344,6 +344,8 @@ void     mc_enc_edge(void);
 void     mc_trigger_edge(void);            /* PB5: нарастающий фронт f_trigger при EA1 */
 void     mc_drill_reset(void);             /* сброс состояния drill без смены параметров */
 void     mc_drill_set_mode(uint8_t on);    /* DR1/DR0: переключение режима курка */
+uint8_t  mc_motor_stopped(void);           /* инвертор выкл. и обороты ниже RPM_MIN */
+uint8_t  mc_drill_exit_allowed(void);      /* безопасный выход из drill-режима */
 void     mc_enc_src_set(uint8_t src);      /* EA0/EA1: 0=PB5, 1=MT6701 (на стоянке) */
 void     mc_adc_half(void);
 void     mc_adc_full(void);

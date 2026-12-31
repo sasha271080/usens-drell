@@ -806,7 +806,26 @@ void mc_drill_reset(void)
 void mc_drill_set_mode(uint8_t on)
 {
   drill_mode = on ? 1u : 0u;
+  if (!on) inverter_sw = 0u;   /* выход разрешён только при PB4=ВЫКЛ; не наследуем ON */
   drill_reset_internal();
+}
+
+uint8_t mc_motor_stopped(void)
+{
+  int32_t rpe = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
+  return (!mc_inverter_on && rpe < RPM_MIN) ? 1u : 0u;
+}
+
+/* Выход из drill-режима (DR0/EA0/OL1/TQ1) разрешён только когда защёлка
+   уже снята, курок валидно отпущен, PB4 физически ВЫКЛ (HIGH) и вал стоит.
+   После этого включение PB4 — отдельное действие пользователя. */
+uint8_t mc_drill_exit_allowed(void)
+{
+  return (mc_motor_stopped() &&
+          drill_state == DRILL_OFF &&
+          drill_trig_valid &&
+          drill_freq_hz <= DRILL_F_OFF_HZ &&
+          HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4) == GPIO_PIN_SET) ? 1u : 0u;
 }
 
 /* СЫРОЕ задание с PA3, без пола CN. В режиме оборотов пол нужен, в тяге
@@ -4000,11 +4019,13 @@ void mc_task(void)
    даёт фактический максимум использования: запас видно без отладчика.
    Заливка делается в mc_init(), то есть рано: тяжёлый путь (телеметрия со
    snprintf, USB, обработчики) идёт позже, его сигнатура и зацепит.
-   MC_STACK_BYTES должно совпадать с _Min_Stack_Size в linker script (0x400).
-   Область heap не трогаем: она лежит НИЖЕ стека и в заливку не попадает. */
+   Нижняя граница заливки — _ebss + _Min_Heap_Size (0x100): область heap
+   не трогаем, но покрываем весь стек до границы с зарезервированным heap
+   (1096 Б при текущем map: _estack - (_ebss + 0x100)). */
 extern uint32_t _estack;          /* из STM32F103C8TX_FLASH.ld, вершина RAM */
+extern uint32_t _ebss;            /* конец .bss из linker script              */
 
-#define MC_STACK_BYTES   1024u    /* = _Min_Stack_Size в linker script */
+#define MC_HEAP_RESERVE  0x100u   /* = _Min_Heap_Size в linker script */
 #define MC_STACK_SIGN    0xA5A5A5A5u
 #define MC_STACK_GUARD   32u      /* не заливать под самым SP */
 
@@ -4014,7 +4035,7 @@ static uint8_t  stk_ok = 0u;
 static void stack_mark(void)
 {
   uint32_t sp  = (uint32_t)__get_MSP();
-  uint32_t lo  = (uint32_t)&_estack - MC_STACK_BYTES;
+  uint32_t lo  = (uint32_t)&_ebss + MC_HEAP_RESERVE;
   uint32_t end = (sp > MC_STACK_GUARD) ? (sp - MC_STACK_GUARD) : sp;
 
   stk_lo = lo;
