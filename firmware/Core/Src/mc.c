@@ -736,6 +736,17 @@ static uint32_t drill_idle_us        = 0u;
 static uint32_t drill_rpm_pause_us   = 0u;
 static uint16_t drill_idle_rpm       = 0u;
 
+/* Атомарный сброс накопленной валидности частотного входа PB5. */
+static void trig_reset_atomic(void)
+{
+  uint32_t pm = __get_PRIMASK();
+  __disable_irq();
+  trig_have = 0u;
+  trig_good = 0u;
+  trig_period_us = 0u;
+  if (!pm) __enable_irq();
+}
+
 /* PB5, нарастающий фронт при enc_src=1: только измерение периода курка. */
 void mc_trigger_edge(void)
 {
@@ -743,7 +754,13 @@ void mc_trigger_edge(void)
   if (trig_have)
   {
     uint32_t d = now - trig_last_us;
-    if (d >= DRILL_PERIOD_MIN_US && d <= DRILL_PERIOD_MAX_US)
+    if (d > DRILL_TRIG_TIMEOUT_US)
+    {
+      /* После долгой паузы начинаем накопление периода заново. */
+      trig_good = 0u;
+      trig_period_us = 0u;
+    }
+    else if (d >= DRILL_PERIOD_MIN_US && d <= DRILL_PERIOD_MAX_US)
     {
       trig_period_us = (uint16_t)d;
       if (trig_good < 3u) trig_good++;
@@ -778,9 +795,7 @@ static void drill_reset_internal(void)
   drill_idle_rpm = 0u;
   drill_state_ms = 0u;
   drill_stall_ms = 0u;
-  trig_have = 0u;
-  trig_good = 0u;
-  trig_period_us = 0u;
+  trig_reset_atomic();
 }
 
 void mc_drill_reset(void)
@@ -1602,9 +1617,7 @@ void mc_enc_src_set(uint8_t src)
   src = src ? 1u : 0u;
   if (enc_src == src) return;
   enc_src = src;
-  trig_have = 0u;
-  trig_good = 0u;
-  trig_period_us = 0u;
+  trig_reset_atomic();
   enc_reset_state();        /* импульсный энкодер PB5 */
   enc_abs_reset();          /* абсолютный MT6701 */
   enc_moved = 0u;
@@ -2109,6 +2122,17 @@ static void trigger_update(void)
   uint16_t period = trig_period_us;
   uint8_t good = trig_good;
   uint8_t have = trig_have;
+  if (have && (now - last) > DRILL_TRIG_TIMEOUT_US)
+  {
+    /* Сигнал пропал: сбрасываем накопленную валидность и старый период.
+       После восстановления снова нужны три валидных периода. */
+    trig_have = 0u;
+    trig_good = 0u;
+    trig_period_us = 0u;
+    have = 0u;
+    good = 0u;
+    period = 0u;
+  }
   if (!pm) __enable_irq();
 
   uint32_t age = now - last;
@@ -2157,7 +2181,9 @@ static void drill_update(uint32_t dt_us)
   uint32_t set_u = (mc_rpm_set < 0) ? (uint32_t)(-mc_rpm_set) : (uint32_t)mc_rpm_set;
   uint32_t rpm_u = (mc_rpm_meas < 0) ? (uint32_t)(-mc_rpm_meas) : (uint32_t)mc_rpm_meas;
   uint8_t pressed = (drill_trig_valid && drill_freq_hz >= DRILL_F_ON_HZ) ? 1u : 0u;
-  uint8_t released = (!drill_trig_valid || drill_freq_hz <= DRILL_F_OFF_HZ) ? 1u : 0u;
+  uint8_t released = (drill_trig_valid && drill_freq_hz <= DRILL_F_OFF_HZ) ? 1u : 0u;
+  uint8_t hw_on = (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4) == GPIO_PIN_RESET) ? 1u : 0u;
+  uint8_t inhibited = (!mc_armed || inverter_sw == 2u || ol_mode || !hw_on) ? 1u : 0u;
 
   if (drill_rpm_pause_us > dt_us) drill_rpm_pause_us -= dt_us;
   else drill_rpm_pause_us = 0u;
@@ -2186,6 +2212,12 @@ static void drill_update(uint32_t dt_us)
       return;
     }
 
+    if (inhibited)
+    {
+      drill_debounce_us = 0u;
+      return;
+    }
+
     if (pressed)
     {
       drill_debounce_us += dt_us;
@@ -2211,6 +2243,34 @@ static void drill_update(uint32_t dt_us)
   {
     drill_state = DRILL_AUTOSTOP;
     drill_stop_reason = 3u;
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    drill_state_us = 0u;
+    drill_off_us = 0u;
+    drill_stall_us = 0u;
+    return;
+  }
+
+  /* Административный запрет (UL0/OF/OL/PB4) — защёлкнутый стоп до
+     подтверждённого отпускания курка: после UL1/HB удержание не пустит. */
+  if (inhibited)
+  {
+    drill_state = DRILL_AUTOSTOP;
+    drill_stop_reason = 6u;
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    drill_state_us = 0u;
+    drill_off_us = 0u;
+    drill_stall_us = 0u;
+    return;
+  }
+
+  /* Пропажа/невалидность PB5 снимает запрос сразу, не дожидаясь 25 мс
+     debounce. Снятие защёлки — только после валидной частоты <= F_OFF. */
+  if (!drill_trig_valid)
+  {
+    drill_state = DRILL_AUTOSTOP;
+    drill_stop_reason = 5u;
     drill_request = 0u;
     drill_i_limit = 0u;
     drill_state_us = 0u;
@@ -2309,13 +2369,23 @@ static void drill_update(uint32_t dt_us)
     if (err <= band) drill_confirm_us += dt_us;
     else drill_confirm_us = 0u;
 
-    if (((drill_state_us >= DRILL_SETTLE_MS * 1000u) &&
-         (drill_confirm_us >= DRILL_SETTLE_CONFIRM_US)) ||
-        (drill_state_us >= DRILL_START_TIMEOUT_US))
+    if ((drill_state_us >= DRILL_SETTLE_MS * 1000u) &&
+        (drill_confirm_us >= DRILL_SETTLE_CONFIRM_US))
     {
       drill_state = DRILL_RUN;
       drill_state_us = 0u;
       drill_confirm_us = 0u;
+    }
+    else if (drill_state_us >= DRILL_START_TIMEOUT_US)
+    {
+      drill_state = DRILL_AUTOSTOP;
+      drill_stop_reason = 4u;   /* скорость не стабилизировалась */
+      drill_request = 0u;
+      drill_i_limit = 0u;
+      drill_state_us = 0u;
+      drill_off_us = 0u;
+      drill_stall_us = 0u;
+      return;
     }
   }
   else
@@ -2343,7 +2413,8 @@ static void drill_update(uint32_t dt_us)
       int32_t band = (int32_t)set_u / 10;
       if (band < 50) band = 50;
       int32_t id = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
-      if (mc_inverter_on && drill_trig_valid && err <= band &&
+      if (drill_state == DRILL_RUN && mc_inverter_on &&
+          drill_trig_valid && err <= band &&
           mc_duty < (duty_cap * 80u) / 100u &&
           (uint32_t)id < (lim * 90u) / 100u)
       {
@@ -2384,8 +2455,24 @@ static void drill_update(uint32_t dt_us)
       if (low_rpm && load) pending = 1u;
     }
 
-    if (pending) drill_stall_us += dt_us;
-    else drill_stall_us = 0u;
+    if (pending)
+    {
+      if (drill_state == DRILL_RUN)
+      {
+        drill_state = DRILL_STALL;
+        drill_state_us = 0u;
+      }
+      drill_stall_us += dt_us;
+    }
+    else
+    {
+      if (drill_state == DRILL_STALL)
+      {
+        drill_state = DRILL_RUN;
+        drill_state_us = 0u;
+      }
+      drill_stall_us = 0u;
+    }
 
     if (drill_stall_us >= (uint32_t)drill_auto_stop_ms * 1000u)
     {
@@ -2852,7 +2939,8 @@ static void button_task(void)
   /* Drill-режим: курок является запросом пуска/останова. UL/защиты остаются. */
   if (drill_mode)
   {
-    next = (drill_request && mc_armed && !ol_mode && inverter_sw != 2u) ? 1u : 0u;
+    /* PB4 остаётся аппаратным разрешением/стопом: курок не обходит его. */
+    next = (drill_request && mc_armed && !ol_mode && inverter_sw != 2u && hw) ? 1u : 0u;
   }
 
   /* Новый пуск — только по фронту запроса, а не по его уровню. После
@@ -3114,17 +3202,7 @@ static void telemetry(void)
       "\"iref\":%ld,\"duty\":%lu,\"trip\":%u,\"kp\":%ld,\"ki\":%ld,\"kd\":%ld,"
       "\"kpu\":%ld,\"kiu\":%ld,\"kdu\":%ld,\"kpm\":%ld,\"kdm\":%ld,"
       "\"bk\":%ld,\"bki\":%ld,\"bkd\":%ld,"
-      "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,"
-      "\"eg\":%lu,\"eok\":%lu,\"ew\":%lu,\"eper\":%lu,\"eage\":%lu,\"emed\":%u,\"eglt\":%lu,\"egls\":%lu,\"eglw\":%lu,\"egla\":%lu,\"ereason\":%u,"
-      "\"bst\":%u,\"bt\":%lu,"
-      "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
-      "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
-      "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,\"hff\":%u,"
-      "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
-      "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
-      "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
-      "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
-      "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u,\"dsu\":%u,\"dsd\":%u",
+      "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
@@ -3152,8 +3230,27 @@ static void telemetry(void)
       (long)ci_kp, (long)ci_ki, (unsigned long)adc_overrun,
       (unsigned long)telem_frames, (unsigned long)usb_tx_ok, (unsigned long)usb_busy,
       (unsigned long)telem_fmt_over,
-      (unsigned long)enc_spread_pct(), (unsigned long)mc_get_enc_duty(),
-      (unsigned long)mc_get_enc_glitch(), (unsigned long)mc_get_enc_good(),
+      (unsigned long)enc_spread_pct(), (unsigned long)mc_get_enc_duty());
+
+    if (len < 0 || len >= (int)sizeof(sbuf[0]))
+    {
+      telem_fmt_over++;
+      len = -1;
+    }
+    else
+    {
+      int lenB = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+        "\"eg\":%lu,\"eok\":%lu,\"ew\":%lu,\"eper\":%lu,\"eage\":%lu,\"emed\":%u,\"eglt\":%lu,\"egls\":%lu,\"eglw\":%lu,\"egla\":%lu,\"ereason\":%u,"
+        "\"bst\":%u,\"bt\":%lu,"
+        "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
+        "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
+        "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,\"hff\":%u,"
+        "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
+        "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
+        "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
+        "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
+        "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u,\"dsu\":%u,\"dsd\":%u",
+        (unsigned long)mc_get_enc_glitch(), (unsigned long)mc_get_enc_good(),
       (unsigned long)enc_win_us, (unsigned long)mc_get_enc_period_us(),
       (unsigned long)mc_get_enc_age_us(), (unsigned)mc_get_enc_med_active(),
       (unsigned long)mc_get_enc_gl(0), (unsigned long)mc_get_enc_gl(1),
@@ -3178,6 +3275,13 @@ static void telemetry(void)
       (unsigned long)enc_abs_cross_cnt(), (unsigned long)enc_abs_maxstep_d10(),
       (unsigned long)enc_abs_norange_cnt(), (unsigned)enc_abs_filter(),
       dsu, dsd);
+      if (lenB < 0 || len + lenB >= (int)sizeof(sbuf[0]))
+      {
+        telem_fmt_over++;
+        len = -1;
+      }
+      else len += lenB;
+    }
 
     /* Хвост режима курка — отдельным вызовом: меньше аргументов на стеке
        у основного snprintf (в Debug O0 кадр телеметрии и так самый глубокий). */
@@ -3419,8 +3523,10 @@ void mc_task(void)
      thermal_integral не трогаем: тепловая память не стирается ручкой.
      В тяге (TQ) ручка — tq_pot_raw; при виртуальном задатчике (RV)
      физический PA2 в нуле — НЕ команда стоп. */
-  if (!mc_inverter_on || mc_trip != TRIP_NONE || ol_mode)
+  if (!mc_inverter_on || mc_trip != TRIP_NONE || ol_mode || drill_mode)
   {
+    /* В drill-режиме PA2 задаёт скорость, а не разрешение работы: его ноль
+       не должен защёлкивать останов. */
     pot_zero_tick = 0;
     pot_stopped = 0u;
   }
@@ -3591,8 +3697,10 @@ void mc_task(void)
     int32_t i_max = (int32_t)current_limit;
 
     /* Режим 2 (тест): защиты отключены, но ток всё равно физически
-       ограничен внутренним контуром — по построению, а не таймером */
-    if (current_prot_mode == 2) i_max = (int32_t)(current_limit_set * 2u);
+       ограничен внутренним контуром — по построению, а не таймером.
+       В drill-режиме удвоение запрещено: педальный предел остаётся жёстким. */
+    if (current_prot_mode == 2 && !drill_mode)
+      i_max = (int32_t)(current_limit_set * 2u);
 
     /* --- Быстрый клип уставки по пределу тока ---------------------------
        speed_loop() и прямая связь считаются раз в 4.44 мс, а i_max может

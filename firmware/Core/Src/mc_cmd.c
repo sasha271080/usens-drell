@@ -67,6 +67,16 @@ static uint8_t parse_u32(const uint8_t *buf, uint32_t len, uint32_t skip, int32_
   return 1;
 }
 
+/* Строгий вариант для новых команд: число должно занимать всю строку
+   после префикса, без суффиксов и мусора. */
+static uint8_t parse_u32_full(const uint8_t *buf, uint32_t len, uint32_t skip, int32_t *out)
+{
+  if (!parse_u32(buf, len, skip, out)) return 0;
+  for (uint32_t i = skip; i < len; i++)
+    if (buf[i] < '0' || buf[i] > '9') return 0;
+  return 1;
+}
+
 static uint8_t match(const uint8_t *buf, uint32_t len, const char *pfx, uint32_t n)
 {
   if (len < n) return 0;
@@ -174,7 +184,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* DR1/DR0 — режим курка (PB5 = частота, MT6701 = обороты).
      Включать только на остановленном инверторе и только при EA1. */
-  if (match(buf, len, "DR", 2) && len >= 3)
+  if (match(buf, len, "DR", 2) && len == 3 && (buf[2] == '0' || buf[2] == '1'))
   {
     if (buf[2] == '1')
     {
@@ -193,14 +203,14 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   }
 
   /* DS1/DS0 — разрешение автостопа заклинивания (только на стоянке). */
-  if (match(buf, len, "DS", 2) && len >= 3)
+  if (match(buf, len, "DS", 2) && len == 3 && (buf[2] == '0' || buf[2] == '1'))
   {
     if (!mc_inverter_on) drill_autostop_en = (buf[2] == '1') ? 1u : 0u;
     return;
   }
 
   /* DT<мс> — выдержка подтверждения заклинивания, 100..5000 мс. */
-  if (match(buf, len, "DT", 2) && parse_u32(buf, len, 2, &v))
+  if (match(buf, len, "DT", 2) && parse_u32_full(buf, len, 2, &v))
   {
     if (!mc_inverter_on && v >= 100 && v <= 5000)
       drill_auto_stop_ms = (uint16_t)v;
@@ -208,7 +218,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   }
 
   /* DF<отсчёты> — минимальный предел тока (I_floor), 100..3000. */
-  if (match(buf, len, "DF", 2) && parse_u32(buf, len, 2, &v))
+  if (match(buf, len, "DF", 2) && parse_u32_full(buf, len, 2, &v))
   {
     if (!mc_inverter_on && v >= 100 && v <= 3000 &&
         v <= (int32_t)drill_i_start)
@@ -217,7 +227,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   }
 
   /* DP<отсчёты> — стартовый предел тока (I_start), 100..3000. */
-  if (match(buf, len, "DP", 2) && parse_u32(buf, len, 2, &v))
+  if (match(buf, len, "DP", 2) && parse_u32_full(buf, len, 2, &v))
   {
     if (!mc_inverter_on && v >= 100 && v <= 3000 &&
         v >= (int32_t)drill_i_floor)

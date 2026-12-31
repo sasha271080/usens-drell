@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.113    2026-12-31      2.113: режим курка — команды DR/DS/DT/DF/DP в белом списке, 166 колонок CSV (dr,dst,ftg,ftv,fper,fta,ipl,iid,stm,ase,asm,srs,dfl), состояние курка в «состоянии»
+   ВЕРСИЯ ПАНЕЛИ 2.114    2027-01-01      2.114: режим курка — команды DR/DS/DT/DF/DP в белом списке, 167 колонок CSV (dr,dst,ftg,ftv,fper,fta,ipl,iid,stm,ase,asm,srs,dfl), исправлены заглушки событийных строк csvEvt (33)
    2.112 2026-12-27             2.112: колонки dsu/dsd — пиковые скорости нарастания/спада duty за кадр (ед. ШИМ на блок АЦП)
    2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
    2.105 2026-12-24             2.105: ревью docs/13 — поле зоны min 50 (как в прошивке), подсказка 50..20000; 150 колонок
@@ -1700,7 +1700,9 @@ function csvEvt(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen
   var a=new Array(97);
   for(var k=0;k<97;k++) a[k]='';
   a[0]=(Date.now()/1000).toFixed(2);
-  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat(['','','','','','','','','','','','','','','','','','','','']).concat([csvq(er||'')]).join(',')+'\n');
+  var tail=[];
+  for(var i=0;i<33;i++) tail.push('');
+  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat(tail).concat([csvq(er||'')]).join(',')+'\n');
 }
 
 function termLog(s){

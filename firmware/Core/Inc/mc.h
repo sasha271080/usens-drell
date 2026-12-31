@@ -280,7 +280,7 @@ extern volatile uint8_t  drill_request;     /* запрос выхода в ко
 extern volatile uint8_t  drill_trig_valid;  /* частота PB5 валидна */
 extern volatile uint8_t  drill_autostop_en; /* DS1/DS0 */
 extern volatile uint8_t  drill_idle_valid;  /* оценка I_idle достоверна */
-extern volatile uint8_t  drill_stop_reason; /* 0 нет, 1 stall, 2 start timeout, 3 trip */
+extern volatile uint8_t  drill_stop_reason; /* 0 нет, 1 stall, 2 start timeout, 3 trip, 4 settle timeout, 5 PB5 loss, 6 inhibit */
 extern volatile uint16_t drill_freq_hz;     /* f_trigger, Гц */
 extern volatile uint16_t drill_i_limit;     /* действующий предел, отсчёты */
 extern volatile uint16_t drill_i_floor;     /* DF — минимальный предел */
