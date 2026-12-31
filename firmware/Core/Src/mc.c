@@ -2197,6 +2197,14 @@ static void drill_update(uint32_t dt_us)
 
     if (drill_state == DRILL_AUTOSTOP)
     {
+      /* Пока действует UL0/OF/OL/PB4, защёлку не снимаем даже после
+         отпускания курка: иначе удержание после снятия запрета запустит. */
+      if (inhibited)
+      {
+        drill_off_us = 0u;
+        return;
+      }
+
       if (released)
       {
         drill_off_us += dt_us;

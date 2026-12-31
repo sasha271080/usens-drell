@@ -1,0 +1,31 @@
+Выдержка из firmware/Debug/usens.map (STM32CubeIDE 1.19.0, Debug O0, GNU Tools for STM32 13.3.1).
+Полный map не коммитится (.gitignore: Debug/), ниже — значимые строки памяти и стека.
+
+0x20005000                        _estack = (ORIGIN (RAM) + LENGTH (RAM))
+0x00000100                        _Min_Heap_Size = 0x100
+0x00000400                        _Min_Stack_Size = 0x400
+
+                0x20004ab8                        . = ALIGN (0x4)
+                0x20004ab8                        _ebss = .
+                0x20004ab8                        __bss_end__ = _ebss
+
+._user_heap_stack
+                0x20004ab8      0x500 load address 0x08017344
+                0x20004ab8                        . = ALIGN (0x8)
+                [!provide]                        PROVIDE (end = .)
+                0x20004ab8                        PROVIDE (_end = .)
+                0x20004bb8                        . = (. + _Min_Heap_Size)
+ *fill*         0x20004ab8      0x100
+                0x20004fb8                        . = (. + _Min_Stack_Size)
+ *fill*         0x20004bb8      0x400
+                0x20004fb8                        . = ALIGN (0x8)
+
+Расчёт: _estack - _ebss = 0x20005000 - 0x20004ab8 = 0x548 = 1352 Б — вся свободная RAM
+после .bss до вершины стека. Из неё ._user_heap_stack резервирует 0x500 = 1280 Б
+(heap 0x100 = 256 Б + минимальный стек 0x400 = 1024 Б); сверх резерва до _estack остаётся
+0x48 = 72 Б. Фактическая вершина стека — _estack; если heap не используется, стек может
+занимать всю область от _ebss до _estack (1352 Б), но гарантированный линкером минимум — 1024 Б.
+
+.su (static frame) ключевых функций: telemetry 680 Б, mc_task 136 Б, button_task 32 Б,
+drill_update 128 Б, speed_and_limits 192 Б, trigger_update 40 Б, process_block 168 Б.
+Это кадры самих функций; вложенные вызовы libc (snprintf) и прерывания в .su не входят.
