@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.5"
+#define MCU_FW_VERSION "1.6"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -2429,8 +2429,8 @@ static void drill_update(uint32_t dt_us)
     else drill_confirm_us = 0u;
 
     /* Нет даже медленного вращения (rpm < DRILL_START_PROGRESS_RPM)
-       подряд 500 мс — не держим повышенный ток на неподвижном валу.
-       В START это время считаем в drill_stall_us (телеметрия stm). */
+       подряд DRILL_START_NO_PROGRESS_US — не держим повышенный ток на
+       неподвижном валу. В START это время считаем в drill_stall_us (stm). */
     if (rpm_u >= DRILL_START_PROGRESS_RPM)
     {
       drill_stall_us = 0u;
@@ -2475,7 +2475,7 @@ static void drill_update(uint32_t dt_us)
       /* Продолжаем ограниченный подъём потолка после START→RUN: не быстрее
          1 отсчёта/мс от снимка drill_confirm_us, пока не достигнем run_lim. */
       uint32_t ramp_cap = drill_confirm_us +
-                          (drill_state_us / 1000u) * DRILL_START_BOOST_CNT_PER_MS;
+                          (drill_state_us / 1000u) * DRILL_RUN_BOOST_CNT_PER_MS;
       if (lim > ramp_cap) lim = ramp_cap;
       if (drill_run_handoff && drill_state_us >= DRILL_RUN_HANDOFF_US)
         drill_run_handoff = 0u;
