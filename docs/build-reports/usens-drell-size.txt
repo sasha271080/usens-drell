@@ -1,12 +1,13 @@
 STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (проект firmware), 2027-01-01.
 Команда: headless-build.bat -data <ws> -import <...\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка drell1-1.3: упрощён drill-автомат — START после подтверждения вращения сразу
-переходит в RUN, ветка SETTLE с таймаутом srs=4 удалена; stall-автостоп DS1 включён
-по умолчанию (DS0 отключает). Сохранены исправление гонки PB5, дробление телеметрии,
-enc_spread_pct без копии кольца и heap-резерв 0.
+Сборка drell1-1.4: по рекомендации Copilot порог подтверждения START снижен до
+max(150, rpm_set/20) (100 мс), предел START ограниченно поднимается от DP к
+RUN-пределу по курку со скоростью 1 отсчёт/мс, не выше CL; при отсутствии вращения
+(<10 об/мин) 500 мс или общем таймауте 1,5 с — AUTOSTOP (srs=2). SETTLE/srs=4
+и stall DS1 не возвращены; PB5, TRIP и аппаратные interlock сохранены.
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  94608     792   19384  114784   1c060 usens.elf
+  94796     792   19384  114972   1c11c usens.elf
 
-Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2063).
+Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2061).

@@ -1,8 +1,10 @@
 Выдержка из Debug/usens.map (STM32CubeIDE 1.19.0, Debug O0, GNU Tools for STM32 13.3.1).
 Полный map не коммитится (.gitignore: Debug/), ниже — значимые строки памяти и стека.
-Сборка drell1-1.3: START после подтверждения вращения переходит сразу в RUN (ветка SETTLE
-с таймаутом srs=4 удалена), stall-автостоп DS1 включён по умолчанию; сохранены исправление
-гонки now/trig_last_us, дробление телеметрии, enc_spread_pct без копии и heap-резерв 0.
+Сборка drell1-1.4: по рекомендации Copilot порог подтверждения START снижен до
+max(150, rpm_set/20), предел START ограниченно поднимается от DP к RUN-пределу при
+1 отсчёт/мс (не выше CL) с остановом при отсутствии вращения 500 мс или общем таймауте
+1,5 с; SETTLE/srs=4 и stall DS1 сохранены в прежнем виде. Прежние оптимизации
+(гонка now/trig_last_us, телеметрия, enc_spread_pct, heap-резерв 0) сохранены.
 
 0x20005000                        _estack = (ORIGIN (RAM) + LENGTH (RAM))
 0x00000000                        _Min_Heap_Size = 0x0
@@ -26,7 +28,7 @@
 (1024 Б); дополнительный запас сверх минимума — 0x130 = 304 Б.
 
 .su (static frame) ключевых функций: telemetry 328 Б, enc_spread_pct 80 Б (было 320 Б),
-mc_task 136 Б, button_task 32 Б, drill_update 112 Б, speed_and_limits 192 Б,
+mc_task 136 Б, button_task 32 Б, drill_update 128 Б, speed_and_limits 192 Б,
 trigger_update 40 Б, process_block 168 Б. Полный .su — в build-reports/usens-drell-mc.su.
 Это кадры самих функций; вложенные вызовы libc (snprintf) и прерывания в .su не входят.
 

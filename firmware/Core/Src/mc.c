@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.3"
+#define MCU_FW_VERSION "1.4"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -2393,17 +2393,52 @@ static void drill_update(uint32_t dt_us)
   uint32_t imax = current_limit_set;
   uint32_t lim = base;
   if (lim > imax) lim = imax;
+  uint32_t run_lim = lim;
+  if (imax > base)
+  {
+    uint32_t x = 0u;
+    if (drill_freq_hz > DRILL_F_ON_HZ) x = (uint32_t)(drill_freq_hz - DRILL_F_ON_HZ);
+    const uint32_t fspan = (uint32_t)(DRILL_F_MAP_HZ - DRILL_F_ON_HZ);
+    if (x > fspan) x = fspan;
+    run_lim = base + (x * (imax - base)) / fspan;
+    if (run_lim > imax) run_lim = imax;
+  }
 
   if (drill_state == DRILL_START)
   {
-    if ((uint32_t)drill_i_start > lim) lim = (uint32_t)drill_i_start;
-    if (lim > imax) lim = imax;
+    uint32_t start_lim = ((uint32_t)drill_i_start > lim) ? (uint32_t)drill_i_start : lim;
+    if (start_lim > imax) start_lim = imax;
+    uint32_t target = (run_lim > start_lim) ? run_lim : start_lim;
+    if (target > imax) target = imax;
+
+    /* Ограниченный подъём от DP к пределу, который даст курок в RUN:
+       не более CL и не дольше START_TIMEOUT; проверка вращения ниже. */
+    uint32_t boost = (drill_state_us / 1000u) * DRILL_START_BOOST_CNT_PER_MS;
+    if (boost > target - start_lim) boost = target - start_lim;
+    lim = start_lim + boost;
     drill_i_limit = (uint16_t)lim;
 
-    uint32_t thr = set_u / 5u;
+    /* Вращение подтверждается на нижнем пороге (set/20, но не ниже
+       150 об/мин): высокое задание больше не требует 20 % от него, пока
+       мотор ещё под нагрузкой. */
+    uint32_t thr = set_u / DRILL_START_CONFIRM_DIV;
     if (thr < 150u) thr = 150u;
     if (rpm_u >= thr) drill_confirm_us += dt_us;
     else drill_confirm_us = 0u;
+
+    /* Нет даже медленного вращения (rpm < DRILL_START_PROGRESS_RPM)
+       подряд 500 мс — не держим повышенный ток на неподвижном валу.
+       В START это время считаем в drill_stall_us (телеметрия stm). */
+    if (rpm_u >= DRILL_START_PROGRESS_RPM)
+    {
+      drill_stall_us = 0u;
+    }
+    else if (drill_stall_us < DRILL_START_NO_PROGRESS_US)
+    {
+      drill_stall_us += dt_us;
+      if (drill_stall_us > DRILL_START_NO_PROGRESS_US)
+        drill_stall_us = DRILL_START_NO_PROGRESS_US;
+    }
 
     if (drill_confirm_us >= 100000u)
     {
@@ -2414,7 +2449,8 @@ static void drill_update(uint32_t dt_us)
       drill_confirm_us = 0u;
       drill_stall_us = 0u;
     }
-    else if (drill_state_us >= DRILL_START_TIMEOUT_US)
+    else if (drill_stall_us >= DRILL_START_NO_PROGRESS_US ||
+             drill_state_us >= DRILL_START_TIMEOUT_US)
     {
       drill_state = DRILL_AUTOSTOP;
       drill_stop_reason = 2u;
@@ -2429,13 +2465,7 @@ static void drill_update(uint32_t dt_us)
   else
   {
     /* RUN: линейная карта частоты курка в предел тока. */
-    uint32_t x = 0u;
-    if (drill_freq_hz > DRILL_F_ON_HZ) x = (uint32_t)(drill_freq_hz - DRILL_F_ON_HZ);
-    const uint32_t fspan = (uint32_t)(DRILL_F_MAP_HZ - DRILL_F_ON_HZ);
-    if (x > fspan) x = fspan;
-    if (imax > base) lim = base + (x * (imax - base)) / fspan;
-    else lim = base;
-    if (lim > imax) lim = imax;
+    lim = run_lim;
     drill_i_limit = (uint16_t)lim;
 
     /* Адаптивная оценка I_idle: медленно, только в установившемся RUN. */
