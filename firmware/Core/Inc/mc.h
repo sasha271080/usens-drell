@@ -110,6 +110,8 @@
 #define DRILL_I_START_DEF     700u    /* ~0.84 А: стартовый предел           */
 #define DRILL_AUTOSTOP_MS_DEF 350u
 #define DRILL_EA1_SETTLE_US   150000u /* после EA1: полное окно скорости MT6701 до DR1 */
+#define DRILL_STOP_CONFIRM_MS 300u    /* непрерывно низкая скорость MT6701 перед DR1 */
+#define DRILL_STOP_CONFIRM_US (DRILL_STOP_CONFIRM_MS * 1000u)
 
 /* ==========================================================================
  *  2. ТЕМП РАБОТЫ КОНТУРОВ

@@ -205,6 +205,9 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   {
     if (buf[2] == '1')
     {
+      /* Повторная DR1 при уже включённом режиме — no-op: не сбрасывает
+         состояние и защёлку AUTOSTOP. Для повторного входа нужен штатный выход. */
+      if (drill_mode) return;
       if (mc_drill_enter_allowed())
       {
         ol_mode = 0; ol_duty = 0;

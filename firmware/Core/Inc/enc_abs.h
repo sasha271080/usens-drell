@@ -37,6 +37,7 @@ int32_t  enc_abs_max(void);                 /* макс. raw с запуска  
 uint32_t enc_abs_age_ms(void);              /* возраст последнего годного замера */
 uint32_t enc_abs_move_age_ms(void);         /* возраст последнего движения, мс */
 uint8_t  enc_abs_ok(void);                  /* 1 = сигнал в калиброванном диапазоне */
+uint8_t  enc_abs_signal_plausible(void);    /* 1 = raw не у краёв и был отклик датчика */
 uint32_t enc_abs_glitch_cnt(void);          /* agl: отклонённые шаги (без ресинка)     */
 uint32_t enc_abs_resync_cnt(void);          /* ars: ресинхронизации (ABS_GLITCH_SKIP подряд) */
 uint32_t enc_abs_cross_cnt(void);           /* arc: принятые переходы границы 0/360   */

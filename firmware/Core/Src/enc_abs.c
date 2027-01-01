@@ -24,6 +24,10 @@
 
 /* Допуск у краёв пилы (шум у нуля и максимума), отсчёты. */
 #define ABS_EDGE_MARGIN     64
+/* Правдоподобность сигнала для входа в drill: у самых краёв raw — отказ
+   (обрыв/полка AMC1311), а после reset должен быть доказан отклик датчика. */
+#define ABS_PLAUS_EDGE_MARGIN 32
+#define ABS_PLAUS_SPAN_MIN    64
 
 /* Глитч: скачок угла за блок больше порога. Базовый порог 20° (Q16 = 3641):
    на 6000 об/мин шаг 9.8°; выше ~8100 об/мин порог растёт как 1.5× ожидаемый
@@ -53,6 +57,8 @@ static int32_t  raw_span = ABS_RAW_SPAN_NOM;
 
 static int32_t  last_raw  = 0;
 static int32_t  raw_min   = 0, raw_max = 0;
+static int32_t  live_min  = 0, live_max = 0;
+static uint8_t  live_have = 0u;
 static uint8_t  mm_ok     = 0u;
 static uint8_t  ok        = 0u;
 static uint8_t  have_first = 0u;
@@ -138,6 +144,9 @@ void enc_abs_reset(void)
   mm_ok = 0u;
   raw_min = 0;
   raw_max = 0;
+  live_min = 0;
+  live_max = 0;
+  live_have = 0u;
   fine_idx = 0u;
   fine_fill = 0u;
   coarse_idx = 0u;
@@ -229,6 +238,20 @@ void enc_abs_update(int32_t raw)
   if (in_range)
   {
     last_valid_us = now;
+
+    /* Накопление отклика датчика: изменяем границы только по годным отсчётам.
+       Застывший raw даже внутри диапазона не наберёт span и не пройдёт вход. */
+    if (!live_have)
+    {
+      live_min = raw;
+      live_max = raw;
+      live_have = 1u;
+    }
+    else
+    {
+      if (raw < live_min) live_min = raw;
+      if (raw > live_max) live_max = raw;
+    }
 
     int32_t a = (int32_t)(((int64_t)(raw - raw_zero) * 65536LL) / (int64_t)raw_span);
     if (a < 0) a = 0;
@@ -408,6 +431,18 @@ int32_t  enc_abs_rev(void)         { return (int32_t)rev_raw; }
 int32_t  enc_abs_raw(void)         { return last_raw; }
 int32_t  enc_abs_min(void)         { return raw_min; }
 int32_t  enc_abs_max(void)         { return raw_max; }
+/* Правдоподобность аналогового тракта MT6701→AMC1311→АЦП:
+   - последний raw внутри калиброванного диапазона и не у самых краёв (не 0/не полка);
+   - с момента reset был реальный отклик датчика (размах годных raw >= 64 отсчёта).
+   Это не датчик целостности магнита, но отсекает обрыв/застывший raw на входе. */
+uint8_t enc_abs_signal_plausible(void)
+{
+  if (!ok || !live_have || raw_span <= (2 * ABS_PLAUS_EDGE_MARGIN)) return 0u;
+  const int32_t lo = raw_zero + ABS_PLAUS_EDGE_MARGIN;
+  const int32_t hi = raw_zero + raw_span - ABS_PLAUS_EDGE_MARGIN;
+  if (last_raw < lo || last_raw > hi) return 0u;
+  return ((live_max - live_min) >= ABS_PLAUS_SPAN_MIN) ? 1u : 0u;
+}
 uint32_t enc_abs_age_ms(void)      { return (mc_us() - last_valid_us) / 1000u; }
 uint32_t enc_abs_move_age_ms(void) { return (mc_us() - last_move_us) / 1000u; }
 uint8_t  enc_abs_ok(void)          { return ok; }

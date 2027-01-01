@@ -736,6 +736,7 @@ static uint32_t drill_confirm_us     = 0u;
 static uint32_t drill_idle_us        = 0u;
 static uint32_t drill_rpm_pause_us   = 0u;
 static uint16_t drill_idle_rpm       = 0u;
+static uint32_t abs_still_us         = 0u;   /* непрерывная стоянка по сырой MT6701 */
 
 /* Атомарный сброс накопленной валидности частотного входа PB5. */
 static void trig_reset_atomic(void)
@@ -806,6 +807,9 @@ void mc_drill_reset(void)
 
 void mc_drill_set_mode(uint8_t on)
 {
+  /* Повторный DR1 при уже включённом drill-режиме не должен сбрасывать
+     состояние: иначе он снимал бы защёлку AUTOSTOP и открывал обход. */
+  if (on && drill_mode) return;
   drill_mode = on ? 1u : 0u;
   if (!on) inverter_sw = 0u;   /* выход разрешён только при PB4=ВЫКЛ; не наследуем ON */
   drill_reset_internal();
@@ -817,15 +821,19 @@ uint8_t mc_motor_stopped(void)
   return (!mc_inverter_on && rpe < RPM_MIN) ? 1u : 0u;
 }
 
-/* Вход в drill-режим: переключились на MT6701, сигнал валиден, прошло полное
-   окно оценки скорости (101.6 мс при 273 мкс на блок) и вал действительно стоит.
-   Пауза не даёт принять нулевой старт фильтра после EA1 за остановленный вал. */
+/* Вход в drill-режим: переключились на MT6701, сигнал электрически
+   правдоподобен (не у краёв и уже показал отклик), прошло полное окно оценки
+   скорости (101.6 мс), скорость непрерывно ниже RPM_MIN не менее 300 мс и
+   последнее движение было не менее 300 мс назад. Это не даёт ни нулевому
+   старту фильтра после EA1, ни выбегу, ни застывшему raw falsely пройти вход. */
 uint8_t mc_drill_enter_allowed(void)
 {
   return (!mc_inverter_on &&
           enc_src == 1u &&
-          enc_abs_ok() &&
+          enc_abs_signal_plausible() &&
           (uint32_t)(mc_us() - enc_src_switch_us) >= DRILL_EA1_SETTLE_US &&
+          abs_still_us >= DRILL_STOP_CONFIRM_US &&
+          enc_abs_move_age_ms() >= DRILL_STOP_CONFIRM_MS &&
           mc_motor_stopped()) ? 1u : 0u;
 }
 
@@ -2553,6 +2561,16 @@ static void speed_and_limits(uint32_t dt_us)
   rpm_enc_fx = lp_fx(rpm_enc_fx, rpm_enc, (int32_t)fsh);
   mc_rpm_enc = FROM_FX(rpm_enc_fx);
   if (mc_rpm_enc < 0) mc_rpm_enc = 0;
+
+  /* Подтверждение стоянки для входа в drill: непрерывно, пока сырая скорость
+     MT6701 ниже RPM_MIN при выключенном инверторе и живом сигнале. Кратковременное
+     падение на выбеге сбрасывает счётчик и не даёт ложного разрешения DR1. */
+  if (enc_src == 1u && !mc_inverter_on && enc_abs_signal_plausible() &&
+      (uint32_t)rpm_enc < RPM_MIN)
+  {
+    if (abs_still_us < 1000000000u) abs_still_us += dt_us;
+  }
+  else abs_still_us = 0u;
 
   /* По УСТАВКЕ, а не по измеренным оборотам: при набросе нагрузки вал
      просаживается, и выбор зоны по факту снижал Kp именно тогда, когда
