@@ -821,19 +821,19 @@ uint8_t mc_motor_stopped(void)
   return (!mc_inverter_on && rpe < RPM_MIN) ? 1u : 0u;
 }
 
-/* Вход в drill-режим: переключились на MT6701, сигнал электрически
-   правдоподобен (не у краёв и уже показал отклик), прошло полное окно оценки
-   скорости (101.6 мс), скорость непрерывно ниже RPM_MIN не менее 300 мс.
-   Возраст движения не используем: шум MT6701 дёргает его чаще 300 мс, хотя
-   вал стоит; подтверждение стоянки идёт по непрерывной сырой скорости. */
+/* Вход в drill-режим: переключились на MT6701, сигнал правдоподобен и недавно
+   менялся (heartbeat), прошло полное окно скорости (101.6 мс), сырая скорость
+   непрерывно ниже DRILL_STOP_MAX_RPM (5 об/мин) не менее 600 мс. Порог ниже
+   прежних 30 об/мин, чтобы медленное вращение не считалось стоянкой. */
 uint8_t mc_drill_enter_allowed(void)
 {
+  int32_t rpe = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
   return (!mc_inverter_on &&
           enc_src == 1u &&
           enc_abs_signal_plausible() &&
           (uint32_t)(mc_us() - enc_src_switch_us) >= DRILL_EA1_SETTLE_US &&
           abs_still_us >= DRILL_STOP_CONFIRM_US &&
-          mc_motor_stopped()) ? 1u : 0u;
+          rpe < (int32_t)DRILL_STOP_MAX_RPM) ? 1u : 0u;
 }
 
 /* Выход из drill-режима (DR0/EA0/OL1/TQ1) разрешён только когда защёлка
@@ -841,7 +841,9 @@ uint8_t mc_drill_enter_allowed(void)
    После этого включение PB4 — отдельное действие пользователя. */
 uint8_t mc_drill_exit_allowed(void)
 {
-  return (mc_motor_stopped() &&
+  int32_t rpe = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
+  return (!mc_inverter_on &&
+          rpe < (int32_t)DRILL_STOP_MAX_RPM &&
           drill_state == DRILL_OFF &&
           drill_trig_valid &&
           drill_freq_hz <= DRILL_F_OFF_HZ &&
@@ -2562,10 +2564,11 @@ static void speed_and_limits(uint32_t dt_us)
   if (mc_rpm_enc < 0) mc_rpm_enc = 0;
 
   /* Подтверждение стоянки для входа в drill: непрерывно, пока сырая скорость
-     MT6701 ниже RPM_MIN при выключенном инверторе и живом сигнале. Кратковременное
-     падение на выбеге сбрасывает счётчик и не даёт ложного разрешения DR1. */
+     MT6701 ниже DRILL_STOP_MAX_RPM (5 об/мин), инвертор выключен и сигнал жив.
+     Кратковременное падение на выбеге сбрасывает счётчик; застывший raw через
+     500 мс делает enc_abs_signal_plausible() ложным и тоже сбрасывает его. */
   if (enc_src == 1u && !mc_inverter_on && enc_abs_signal_plausible() &&
-      (uint32_t)rpm_enc < RPM_MIN)
+      (uint32_t)rpm_enc < DRILL_STOP_MAX_RPM)
   {
     if (abs_still_us < 1000000000u) abs_still_us += dt_us;
   }

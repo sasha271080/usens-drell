@@ -25,9 +25,11 @@
 /* Допуск у краёв пилы (шум у нуля и максимума), отсчёты. */
 #define ABS_EDGE_MARGIN     64
 /* Правдоподобность сигнала для входа в drill: у самых краёв raw — отказ
-   (обрыв/полка AMC1311), а после reset должен быть доказан отклик датчика. */
+   (обрыв/полка AMC1311); нужны свежие обновления АЦП и недавнее изменение raw
+   (heartbeat), а не только накопленный когда-то размах. */
 #define ABS_PLAUS_EDGE_MARGIN 8
-#define ABS_PLAUS_SPAN_MIN    64
+#define ABS_DATA_MAX_AGE_US   100000u  /* данные АЦП не старше 100 мс */
+#define ABS_RAW_HEARTBEAT_US  500000u  /* raw менялся не более 500 мс назад */
 
 /* Глитч: скачок угла за блок больше порога. Базовый порог 20° (Q16 = 3641):
    на 6000 об/мин шаг 9.8°; выше ~8100 об/мин порог растёт как 1.5× ожидаемый
@@ -57,8 +59,9 @@ static int32_t  raw_span = ABS_RAW_SPAN_NOM;
 
 static int32_t  last_raw  = 0;
 static int32_t  raw_min   = 0, raw_max = 0;
-static int32_t  live_min  = 0, live_max = 0;
-static uint8_t  live_have = 0u;
+static int32_t  hb_prev_raw = 0;   /* предыдущий годный raw для heartbeat */
+static uint8_t  hb_have     = 0u;
+static uint32_t raw_change_us = 0u; /* последнее изменение годного raw */
 static uint8_t  mm_ok     = 0u;
 static uint8_t  ok        = 0u;
 static uint8_t  have_first = 0u;
@@ -144,9 +147,9 @@ void enc_abs_reset(void)
   mm_ok = 0u;
   raw_min = 0;
   raw_max = 0;
-  live_min = 0;
-  live_max = 0;
-  live_have = 0u;
+  hb_prev_raw = 0;
+  hb_have = 0u;
+  raw_change_us = now;
   fine_idx = 0u;
   fine_fill = 0u;
   coarse_idx = 0u;
@@ -239,18 +242,19 @@ void enc_abs_update(int32_t raw)
   {
     last_valid_us = now;
 
-    /* Накопление отклика датчика: изменяем границы только по годным отсчётам.
-       Застывший raw даже внутри диапазона не наберёт span и не пройдёт вход. */
-    if (!live_have)
+    /* Heartbeat текущего сигнала: любой сдвиг годного raw (включая шум ±1)
+       обновляет отметку; застывший после движения raw через 500 мс перестаёт
+       считаться живым. Это не накопленный размах, а свежесть изменений. */
+    if (!hb_have)
     {
-      live_min = raw;
-      live_max = raw;
-      live_have = 1u;
+      hb_prev_raw = raw;
+      hb_have = 1u;
+      raw_change_us = now;
     }
-    else
+    else if (raw != hb_prev_raw)
     {
-      if (raw < live_min) live_min = raw;
-      if (raw > live_max) live_max = raw;
+      hb_prev_raw = raw;
+      raw_change_us = now;
     }
 
     int32_t a = (int32_t)(((int64_t)(raw - raw_zero) * 65536LL) / (int64_t)raw_span);
@@ -433,15 +437,20 @@ int32_t  enc_abs_min(void)         { return raw_min; }
 int32_t  enc_abs_max(void)         { return raw_max; }
 /* Правдоподобность аналогового тракта MT6701→AMC1311→АЦП:
    - последний raw внутри калиброванного диапазона и не у самых краёв (не 0/не полка);
-   - с момента reset был реальный отклик датчика (размах годных raw >= 64 отсчёта).
-   Это не датчик целостности магнита, но отсекает обрыв/застывший raw на входе. */
+   - АЦП обновляет годные отсчёты не старше 100 мс;
+   - raw менялся не более 500 мс назад (heartbeat; ловит застывший после отклика raw).
+   На совершенно тихом угле без шума вход потребует лёгкого шевеления вала;
+   это сознательный компромисс: накопленный размах не доказывает живость сейчас. */
 uint8_t enc_abs_signal_plausible(void)
 {
-  if (!ok || !live_have || raw_span <= (2 * ABS_PLAUS_EDGE_MARGIN)) return 0u;
+  if (!ok || !hb_have || raw_span <= (2 * ABS_PLAUS_EDGE_MARGIN)) return 0u;
+  const uint32_t now = mc_us();
+  if ((uint32_t)(now - last_valid_us) > ABS_DATA_MAX_AGE_US) return 0u;
+  if ((uint32_t)(now - raw_change_us) > ABS_RAW_HEARTBEAT_US) return 0u;
   const int32_t lo = raw_zero + ABS_PLAUS_EDGE_MARGIN;
   const int32_t hi = raw_zero + raw_span - ABS_PLAUS_EDGE_MARGIN;
   if (last_raw < lo || last_raw > hi) return 0u;
-  return ((live_max - live_min) >= ABS_PLAUS_SPAN_MIN) ? 1u : 0u;
+  return 1u;
 }
 uint32_t enc_abs_age_ms(void)      { return (mc_us() - last_valid_us) / 1000u; }
 uint32_t enc_abs_move_age_ms(void) { return (mc_us() - last_move_us) / 1000u; }
