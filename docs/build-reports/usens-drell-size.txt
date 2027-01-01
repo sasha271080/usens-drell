@@ -5,6 +5,6 @@ STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (пр�
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  95196     792   19640  115628   1c3ac usens.elf
+  95204     792   19640  115636   1c3b4 usens.elf
 
-Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2053).
+Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2061).
