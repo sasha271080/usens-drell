@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.0"
+#define MCU_FW_VERSION "1.1"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -2178,9 +2178,11 @@ typedef char loop_trace_size_check[(sizeof(LoopTrace_t) == 16u) ? 1 : -1];
  * ========================================================================== */
 static void trigger_update(void)
 {
-  uint32_t now = mc_us();
+  /* now и last снимаем в одной критической секции: EXTI PB5 не должен
+     успеть обновить trig_last_us между ними, иначе now - last переполнится. */
   uint32_t pm = __get_PRIMASK();
   __disable_irq();
+  uint32_t now = mc_us();
   uint32_t last = trig_last_us;
   uint16_t period = trig_period_us;
   uint8_t good = trig_good;
@@ -3275,117 +3277,155 @@ static void telemetry(void)
 
     const unsigned dsu = (unsigned)duty_slew_up_peak;
     const unsigned dsd = (unsigned)duty_slew_dn_peak;
+    uint32_t pm_trig = __get_PRIMASK();
+    __disable_irq();
     uint32_t trig_age_us = mc_us() - trig_last_us;
+    if (!pm_trig) __enable_irq();
     if (trig_age_us > 65535000u) trig_age_us = 65535000u;
     const unsigned long trig_age_ms = (unsigned long)(trig_age_us / 1000u);
     const unsigned drill_flags = (unsigned)((drill_mode ? 1u : 0u) |
                                             (drill_request ? 2u : 0u) |
                                             (drill_idle_valid ? 4u : 0u));
+    /* Телеметрия собрана из нескольких коротких snprintf: в Debug O0 один
+       вызов с ~100 аргументами давал кадр 680 Б и насыщал watermark стека.
+       Формат JSON и порядок полей не меняются. */
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
       "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,"
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
       "\"cn\":%lu,"
       "\"fr\":%lu,\"fd\":%lu,\"sl\":%lu,"
-      "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ep\":%u,\"ad\":%lu,\"vs\":%u,"
-      "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,"
-      "\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,"
-      "\"ol\":%u,\"olduty\":%lu,"
-      "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
-      "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
-      "\"iref\":%ld,\"duty\":%lu,\"trip\":%u,\"kp\":%ld,\"ki\":%ld,\"kd\":%ld,"
-      "\"kpu\":%ld,\"kiu\":%ld,\"kdu\":%ld,\"kpm\":%ld,\"kdm\":%ld,"
-      "\"bk\":%ld,\"bki\":%ld,\"bkd\":%ld,"
-      "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,",
+      "\"tl\":%u,",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
       (unsigned)mc_inverter_on, (unsigned)inverter_sw, (unsigned)mc_armed,
       (unsigned long)current_limit, (unsigned long)current_limit_set,
       (unsigned)duty_lim_pct, (unsigned long)cl_min_abs,
-      (unsigned long)rpm_filt_shift, (unsigned long)derr_filt_shift, (unsigned long)speed_loop_div, (unsigned)torque_limit,
-      (unsigned long)ss_step, (unsigned long)ramp_step_up, (unsigned long)ramp_step_down,
-      (unsigned)thermal_enable, (unsigned)max_enable, (unsigned)hw_enable, (unsigned)enc_prot_enable,
-      (unsigned long)arm_delay_ms,
-      (unsigned)rpm_virt_sw, (unsigned long)rpm_virt,
-      (unsigned long)rpm_lo, (unsigned long)rpm_hi,
-      (unsigned)current_prot_mode, (unsigned)json_mode,
-      (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
-      (int)th_pct, (int)th_hot, (int)th_eta, (unsigned long)mc_thi_pm,
-      (unsigned)ol_mode, (unsigned long)ol_duty,
-      (unsigned)tq_mode, (unsigned long)tq_rpm_cap, (unsigned long)tq_band,
-      (unsigned long)tq_dz, (unsigned long)tq_rate, (unsigned long)tq_imax,
-      (unsigned long)tq_floor, (unsigned long)tq_hold_ms,
-      (long)mc_i_ref, (unsigned long)mc_duty, (unsigned)mc_trip,
-      (long)pid_kp, (long)pid_ki, (long)pid_kd,
-      (long)kp_user, (long)ki_user, (long)kd_user,
-      (long)kp_mul, (long)kd_mul,
-      (long)FROM_FX(kp_base_fx), (long)FROM_FX(ki_base_fx), (long)FROM_FX(kd_base_fx),
-      (long)ci_kp, (long)ci_ki, (unsigned long)adc_overrun,
-      (unsigned long)telem_frames, (unsigned long)usb_tx_ok, (unsigned long)usb_busy,
-      (unsigned long)telem_fmt_over,
-      (unsigned long)enc_spread_pct(), (unsigned long)mc_get_enc_duty());
-
+      (unsigned long)rpm_filt_shift, (unsigned long)derr_filt_shift, (unsigned long)speed_loop_div, (unsigned)torque_limit);
     if (len < 0 || len >= (int)sizeof(sbuf[0]))
     {
       telem_fmt_over++;
       len = -1;
     }
-    else
+    if (len >= 0)
     {
-      int lenB = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+      int n = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+        "\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ep\":%u,\"ad\":%lu,\"vs\":%u,"
+        "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,"
+        "\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,",
+        (unsigned long)ss_step, (unsigned long)ramp_step_up, (unsigned long)ramp_step_down,
+        (unsigned)thermal_enable, (unsigned)max_enable, (unsigned)hw_enable, (unsigned)enc_prot_enable,
+        (unsigned long)arm_delay_ms,
+        (unsigned)rpm_virt_sw, (unsigned long)rpm_virt,
+        (unsigned long)rpm_lo, (unsigned long)rpm_hi,
+        (unsigned)current_prot_mode, (unsigned)json_mode,
+        (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
+        (int)th_pct, (int)th_hot, (int)th_eta, (unsigned long)mc_thi_pm);
+      if (n < 0 || len + n >= (int)sizeof(sbuf[0]))
+      {
+        telem_fmt_over++;
+        len = -1;
+      }
+      else len += n;
+    }
+    if (len >= 0)
+    {
+      int n = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+        "\"ol\":%u,\"olduty\":%lu,"
+        "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
+        "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
+        "\"iref\":%ld,\"duty\":%lu,\"trip\":%u,\"kp\":%ld,\"ki\":%ld,\"kd\":%ld,",
+        (unsigned)ol_mode, (unsigned long)ol_duty,
+        (unsigned)tq_mode, (unsigned long)tq_rpm_cap, (unsigned long)tq_band,
+        (unsigned long)tq_dz, (unsigned long)tq_rate, (unsigned long)tq_imax,
+        (unsigned long)tq_floor, (unsigned long)tq_hold_ms,
+        (long)mc_i_ref, (unsigned long)mc_duty, (unsigned)mc_trip,
+        (long)pid_kp, (long)pid_ki, (long)pid_kd);
+      if (n < 0 || len + n >= (int)sizeof(sbuf[0]))
+      {
+        telem_fmt_over++;
+        len = -1;
+      }
+      else len += n;
+    }
+    if (len >= 0)
+    {
+      int n = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+        "\"kpu\":%ld,\"kiu\":%ld,\"kdu\":%ld,\"kpm\":%ld,\"kdm\":%ld,"
+        "\"bk\":%ld,\"bki\":%ld,\"bkd\":%ld,"
+        "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,",
+        (long)kp_user, (long)ki_user, (long)kd_user,
+        (long)kp_mul, (long)kd_mul,
+        (long)FROM_FX(kp_base_fx), (long)FROM_FX(ki_base_fx), (long)FROM_FX(kd_base_fx),
+        (long)ci_kp, (long)ci_ki, (unsigned long)adc_overrun,
+        (unsigned long)telem_frames, (unsigned long)usb_tx_ok, (unsigned long)usb_busy,
+        (unsigned long)telem_fmt_over,
+        (unsigned long)enc_spread_pct(), (unsigned long)mc_get_enc_duty());
+      if (n < 0 || len + n >= (int)sizeof(sbuf[0]))
+      {
+        telem_fmt_over++;
+        len = -1;
+      }
+      else len += n;
+    }
+    if (len >= 0)
+    {
+      int n = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
         "\"eg\":%lu,\"eok\":%lu,\"ew\":%lu,\"eper\":%lu,\"eage\":%lu,\"emed\":%u,\"eglt\":%lu,\"egls\":%lu,\"eglw\":%lu,\"egla\":%lu,\"ereason\":%u,"
         "\"bst\":%u,\"bt\":%lu,"
         "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
         "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
         "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,\"hff\":%u,"
-        "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
-        "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
-        "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
-        "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
-        "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u,\"dsu\":%u,\"dsd\":%u",
+        "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\",",
         (unsigned long)mc_get_enc_glitch(), (unsigned long)mc_get_enc_good(),
-      (unsigned long)enc_win_us, (unsigned long)mc_get_enc_period_us(),
-      (unsigned long)mc_get_enc_age_us(), (unsigned)mc_get_enc_med_active(),
-      (unsigned long)mc_get_enc_gl(0), (unsigned long)mc_get_enc_gl(1),
-      (unsigned long)mc_get_enc_gl(2), (unsigned long)mc_get_enc_gl(3),
-      (unsigned)mc_get_enc_reason(),
-      (unsigned)(boost_us > 0 && boost_us < boost_time_ms * 1000u),
-      (unsigned long)boost_time_ms,
-      (unsigned long)wifi_tx_frames, (unsigned long)wifi_tx_drops,
-      (unsigned long)wifi_rx_cmds, (unsigned)mc_wifi_online(),
-      (unsigned)nc_en, (unsigned long)nc_thr, (unsigned long)nc_mul,
-      (long)rpm_target, (long)rpm_ramp, (unsigned)rst_src, (unsigned)rst_cnt,
-      (unsigned)hw_cnt, (unsigned)hw_false_cnt,
-      (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW, mc_cmd_last(),
-      (long)sp_want, (long)sp_integral_fx,
-      (long)sp_want_pid, (long)sp_ff,
-      (long)enc_abs_angle_d10(), (long)enc_abs_rpm(), (long)enc_abs_rev(),
-      (unsigned)enc_abs_ok(), (long)enc_abs_raw(), (unsigned long)enc_abs_age_ms(),
-      (unsigned long)enc_abs_move_age_ms(), (int)enc_abs_min(), (int)enc_abs_max(),
-      (unsigned)enc_src, (unsigned long)mc_stack_used(),
-      (unsigned long)(proc_max_cyc / 72u),
-      (unsigned long)enc_abs_glitch_cnt(), (unsigned long)enc_abs_resync_cnt(),
-      (unsigned long)enc_abs_cross_cnt(), (unsigned long)enc_abs_maxstep_d10(),
-      (unsigned long)enc_abs_norange_cnt(), (unsigned)enc_abs_filter(),
-      dsu, dsd);
-      if (lenB < 0 || len + lenB >= (int)sizeof(sbuf[0]))
+        (unsigned long)enc_win_us, (unsigned long)mc_get_enc_period_us(),
+        (unsigned long)mc_get_enc_age_us(), (unsigned)mc_get_enc_med_active(),
+        (unsigned long)mc_get_enc_gl(0), (unsigned long)mc_get_enc_gl(1),
+        (unsigned long)mc_get_enc_gl(2), (unsigned long)mc_get_enc_gl(3),
+        (unsigned)mc_get_enc_reason(),
+        (unsigned)(boost_us > 0 && boost_us < boost_time_ms * 1000u),
+        (unsigned long)boost_time_ms,
+        (unsigned long)wifi_tx_frames, (unsigned long)wifi_tx_drops,
+        (unsigned long)wifi_rx_cmds, (unsigned)mc_wifi_online(),
+        (unsigned)nc_en, (unsigned long)nc_thr, (unsigned long)nc_mul,
+        (long)rpm_target, (long)rpm_ramp, (unsigned)rst_src, (unsigned)rst_cnt,
+        (unsigned)hw_cnt, (unsigned)hw_false_cnt,
+        (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW, mc_cmd_last());
+      if (n < 0 || len + n >= (int)sizeof(sbuf[0]))
       {
         telem_fmt_over++;
         len = -1;
       }
-      else len += lenB;
+      else len += n;
     }
-
-    /* Хвост режима курка — отдельным вызовом: меньше аргументов на стеке
-       у основного snprintf (в Debug O0 кадр телеметрии и так самый глубокий). */
-    if (len < 0 || len >= (int)sizeof(sbuf[0]))
+    if (len >= 0)
     {
-      telem_fmt_over++;
-      len = -1;
+      int n = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+        "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
+        "\"aang\":%ld,\"arpm\":%ld,\"arev\":%ld,\"aok\":%u,\"araw\":%ld,\"aage\":%lu,"
+        "\"amov\":%lu,\"amin\":%d,\"amax\":%d,\"esrc\":%u,\"stk\":%lu,\"pblk\":%lu,"
+        "\"agl\":%lu,\"ars\":%lu,\"arc\":%lu,\"amd\":%lu,\"anr\":%lu,\"ef\":%u,\"dsu\":%u,\"dsd\":%u",
+        (long)sp_want, (long)sp_integral_fx,
+        (long)sp_want_pid, (long)sp_ff,
+        (long)enc_abs_angle_d10(), (long)enc_abs_rpm(), (long)enc_abs_rev(),
+        (unsigned)enc_abs_ok(), (long)enc_abs_raw(), (unsigned long)enc_abs_age_ms(),
+        (unsigned long)enc_abs_move_age_ms(), (int)enc_abs_min(), (int)enc_abs_max(),
+        (unsigned)enc_src, (unsigned long)mc_stack_used(),
+        (unsigned long)(proc_max_cyc / 72u),
+        (unsigned long)enc_abs_glitch_cnt(), (unsigned long)enc_abs_resync_cnt(),
+        (unsigned long)enc_abs_cross_cnt(), (unsigned long)enc_abs_maxstep_d10(),
+        (unsigned long)enc_abs_norange_cnt(), (unsigned)enc_abs_filter(),
+        dsu, dsd);
+      if (n < 0 || len + n >= (int)sizeof(sbuf[0]))
+      {
+        telem_fmt_over++;
+        len = -1;
+      }
+      else len += n;
     }
-    else
+    if (len >= 0)
     {
-      int len2 = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
+      int n = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
         ",\"dr\":%u,\"dst\":%u,\"ftg\":%u,\"ftv\":%u,\"fper\":%u,\"ftage\":%lu,"
         "\"ipl\":%u,\"iid\":%u,\"stm\":%u,\"ase\":%u,\"asm\":%u,\"srs\":%u,\"dfl\":%u}\r\n",
         (unsigned)drill_mode, (unsigned)drill_state, (unsigned)drill_freq_hz,
@@ -3394,12 +3434,12 @@ static void telemetry(void)
         (unsigned)drill_stall_ms, (unsigned)drill_autostop_en,
         (unsigned)drill_auto_stop_ms, (unsigned)drill_stop_reason,
         drill_flags);
-      if (len2 < 0 || len + len2 >= (int)sizeof(sbuf[0]))
+      if (n < 0 || len + n >= (int)sizeof(sbuf[0]))
       {
         telem_fmt_over++;
         len = -1;
       }
-      else len += len2;
+      else len += n;
     }
 
     /* Не поместился в буфер — считаем и не отправляем обрезанный кадр. */
@@ -4087,7 +4127,7 @@ void mc_task(void)
    snprintf, USB, обработчики) идёт позже, его сигнатура и зацепит.
    Нижняя граница заливки — _ebss + _Min_Heap_Size (0x100): область heap
    не трогаем, но покрываем весь стек до границы с зарезервированным heap
-   (1096 Б при текущем map: _estack - (_ebss + 0x100)). */
+   (1072 Б при текущем map: _estack - (_ebss + 0x100)). */
 extern uint32_t _estack;          /* из STM32F103C8TX_FLASH.ld, вершина RAM */
 extern uint32_t _ebss;            /* конец .bss из linker script              */
 
