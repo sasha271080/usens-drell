@@ -26,7 +26,7 @@
 #define ABS_EDGE_MARGIN     64
 /* Правдоподобность сигнала для входа в drill: у самых краёв raw — отказ
    (обрыв/полка AMC1311), а после reset должен быть доказан отклик датчика. */
-#define ABS_PLAUS_EDGE_MARGIN 32
+#define ABS_PLAUS_EDGE_MARGIN 8
 #define ABS_PLAUS_SPAN_MIN    64
 
 /* Глитч: скачок угла за блок больше порога. Базовый порог 20° (Q16 = 3641):

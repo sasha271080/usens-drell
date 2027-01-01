@@ -823,9 +823,9 @@ uint8_t mc_motor_stopped(void)
 
 /* Вход в drill-режим: переключились на MT6701, сигнал электрически
    правдоподобен (не у краёв и уже показал отклик), прошло полное окно оценки
-   скорости (101.6 мс), скорость непрерывно ниже RPM_MIN не менее 300 мс и
-   последнее движение было не менее 300 мс назад. Это не даёт ни нулевому
-   старту фильтра после EA1, ни выбегу, ни застывшему raw falsely пройти вход. */
+   скорости (101.6 мс), скорость непрерывно ниже RPM_MIN не менее 300 мс.
+   Возраст движения не используем: шум MT6701 дёргает его чаще 300 мс, хотя
+   вал стоит; подтверждение стоянки идёт по непрерывной сырой скорости. */
 uint8_t mc_drill_enter_allowed(void)
 {
   return (!mc_inverter_on &&
@@ -833,7 +833,6 @@ uint8_t mc_drill_enter_allowed(void)
           enc_abs_signal_plausible() &&
           (uint32_t)(mc_us() - enc_src_switch_us) >= DRILL_EA1_SETTLE_US &&
           abs_still_us >= DRILL_STOP_CONFIRM_US &&
-          enc_abs_move_age_ms() >= DRILL_STOP_CONFIRM_MS &&
           mc_motor_stopped()) ? 1u : 0u;
 }
 
