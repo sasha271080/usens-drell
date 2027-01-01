@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.2"
+#define MCU_FW_VERSION "1.3"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -710,7 +710,7 @@ volatile uint8_t  drill_mode        = 0u;
 volatile uint8_t  drill_state       = DRILL_OFF;
 volatile uint8_t  drill_request     = 0u;
 volatile uint8_t  drill_trig_valid  = 0u;
-volatile uint8_t  drill_autostop_en = 0u;
+volatile uint8_t  drill_autostop_en = 1u; /* DS1 по умолчанию; DS0 отключает */
 volatile uint8_t  drill_idle_valid  = 0u;
 volatile uint8_t  drill_stop_reason = 0u;
 volatile uint16_t drill_freq_hz     = 0u;
@@ -2407,51 +2407,17 @@ static void drill_update(uint32_t dt_us)
 
     if (drill_confirm_us >= 100000u)
     {
-      drill_state = DRILL_SETTLE;
+      /* START подтвердил вращение — сразу переходим в RUN: предел по курку
+         применяется уже в RUN, без таймаута стабилизации SETTLE. */
+      drill_state = DRILL_RUN;
       drill_state_us = 0u;
       drill_confirm_us = 0u;
+      drill_stall_us = 0u;
     }
     else if (drill_state_us >= DRILL_START_TIMEOUT_US)
     {
       drill_state = DRILL_AUTOSTOP;
       drill_stop_reason = 2u;
-      drill_request = 0u;
-      drill_i_limit = 0u;
-      drill_state_us = 0u;
-      drill_off_us = 0u;
-      drill_stall_us = 0u;
-      return;
-    }
-  }
-  else if (drill_state == DRILL_SETTLE)
-  {
-    if ((uint32_t)drill_i_start > base)
-    {
-      const uint32_t tsettle = DRILL_SETTLE_MS * 1000u;
-      uint32_t rem = (drill_state_us < tsettle) ? (tsettle - drill_state_us) : 0u;
-      lim = base + (((uint32_t)drill_i_start - base) * rem) / tsettle;
-    }
-    if (lim > imax) lim = imax;
-    drill_i_limit = (uint16_t)lim;
-
-    int32_t err = (int32_t)mc_rpm_set - (int32_t)mc_rpm_meas;
-    if (err < 0) err = -err;
-    int32_t band = (int32_t)set_u / 10;
-    if (band < 50) band = 50;
-    if (err <= band) drill_confirm_us += dt_us;
-    else drill_confirm_us = 0u;
-
-    if ((drill_state_us >= DRILL_SETTLE_MS * 1000u) &&
-        (drill_confirm_us >= DRILL_SETTLE_CONFIRM_US))
-    {
-      drill_state = DRILL_RUN;
-      drill_state_us = 0u;
-      drill_confirm_us = 0u;
-    }
-    else if (drill_state_us >= DRILL_START_TIMEOUT_US)
-    {
-      drill_state = DRILL_AUTOSTOP;
-      drill_stop_reason = 4u;   /* скорость не стабилизировалась */
       drill_request = 0u;
       drill_i_limit = 0u;
       drill_state_us = 0u;
