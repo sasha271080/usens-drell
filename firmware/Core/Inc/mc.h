@@ -109,6 +109,7 @@
 #define DRILL_I_FLOOR_DEF     458u    /* ~0.55 А: минимальный ток раскрутки */
 #define DRILL_I_START_DEF     700u    /* ~0.84 А: стартовый предел           */
 #define DRILL_AUTOSTOP_MS_DEF 350u
+#define DRILL_EA1_SETTLE_US   150000u /* после EA1: полное окно скорости MT6701 до DR1 */
 
 /* ==========================================================================
  *  2. ТЕМП РАБОТЫ КОНТУРОВ
@@ -345,6 +346,7 @@ void     mc_trigger_edge(void);            /* PB5: нарастающий фро
 void     mc_drill_reset(void);             /* сброс состояния drill без смены параметров */
 void     mc_drill_set_mode(uint8_t on);    /* DR1/DR0: переключение режима курка */
 uint8_t  mc_motor_stopped(void);           /* инвертор выкл. и обороты ниже RPM_MIN */
+uint8_t  mc_drill_enter_allowed(void);     /* DR1: EA1, MT6701 валиден и вал стоит */
 uint8_t  mc_drill_exit_allowed(void);      /* безопасный выход из drill-режима */
 void     mc_enc_src_set(uint8_t src);      /* EA0/EA1: 0=PB5, 1=MT6701 (на стоянке) */
 void     mc_adc_half(void);

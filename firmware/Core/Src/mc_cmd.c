@@ -176,11 +176,22 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
     uint8_t src = (buf[2] == '1') ? 1u : 0u;
     if (src != enc_src)
     {
-      if (!mc_motor_stopped()) return;
-      if (drill_mode && src == 0u)
+      if (src == 1u)
       {
-        if (!mc_drill_exit_allowed()) return;
-        mc_drill_set_mode(0u);
+        /* В EA0 на PB5 уже может идти частота покоя курка (~500 Гц): его
+           «обороты» — не вращение вала. Менять источник обратной связи
+           безопасно при выключенном инверторе; DR1 ждёт полное окно MT6701
+           и отдельно проверяет останов вала. */
+        if (mc_inverter_on) return;
+      }
+      else
+      {
+        if (!mc_motor_stopped()) return;
+        if (drill_mode)
+        {
+          if (!mc_drill_exit_allowed()) return;
+          mc_drill_set_mode(0u);
+        }
       }
       mc_enc_src_set(src);
     }
@@ -194,7 +205,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   {
     if (buf[2] == '1')
     {
-      if (mc_motor_stopped() && enc_src == 1u)
+      if (mc_drill_enter_allowed())
       {
         ol_mode = 0; ol_duty = 0;
         tq_mode = 0;

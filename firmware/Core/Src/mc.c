@@ -644,6 +644,7 @@ volatile uint8_t  max_enable     = 1;   /* быстрый пик — включ�
 volatile uint8_t  hw_enable = 1;   /* HW — аппаратная защита BKIN разрешена */
 volatile uint8_t  enc_prot_enable = 1;   /* EP — защита энкодера (TRIP_ENC) разрешена */
 volatile uint8_t  enc_src = 0u;          /* EA: 0 = импульсный PB5, 1 = абсолютный MT6701 */
+static uint32_t   enc_src_switch_us = 0u; /* момент последней смены EA */
 volatile uint8_t  enc_spd_flt_reset = 0u;/* сброс фильтров скорости при смене EA */
 static uint32_t   abs_bad_since = 0u;    /* время начала невалидного сигнала EA1  */
 static uint32_t   proc_max_cyc = 0u;     /* макс. циклов DWT на process_block     */
@@ -814,6 +815,18 @@ uint8_t mc_motor_stopped(void)
 {
   int32_t rpe = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
   return (!mc_inverter_on && rpe < RPM_MIN) ? 1u : 0u;
+}
+
+/* Вход в drill-режим: переключились на MT6701, сигнал валиден, прошло полное
+   окно оценки скорости (101.6 мс при 273 мкс на блок) и вал действительно стоит.
+   Пауза не даёт принять нулевой старт фильтра после EA1 за остановленный вал. */
+uint8_t mc_drill_enter_allowed(void)
+{
+  return (!mc_inverter_on &&
+          enc_src == 1u &&
+          enc_abs_ok() &&
+          (uint32_t)(mc_us() - enc_src_switch_us) >= DRILL_EA1_SETTLE_US &&
+          mc_motor_stopped()) ? 1u : 0u;
 }
 
 /* Выход из drill-режима (DR0/EA0/OL1/TQ1) разрешён только когда защёлка
@@ -1636,6 +1649,7 @@ void mc_enc_src_set(uint8_t src)
   src = src ? 1u : 0u;
   if (enc_src == src) return;
   enc_src = src;
+  enc_src_switch_us = mc_us();
   trig_reset_atomic();
   enc_reset_state();        /* импульсный энкодер PB5 */
   enc_abs_reset();          /* абсолютный MT6701 */
@@ -3320,7 +3334,7 @@ static void telemetry(void)
     else
     {
       int len2 = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
-        ",\"dr\":%u,\"dst\":%u,\"ftg\":%u,\"ftv\":%u,\"fper\":%u,\"fta\":%lu,"
+        ",\"dr\":%u,\"dst\":%u,\"ftg\":%u,\"ftv\":%u,\"fper\":%u,\"ftage\":%lu,"
         "\"ipl\":%u,\"iid\":%u,\"stm\":%u,\"ase\":%u,\"asm\":%u,\"srs\":%u,\"dfl\":%u}\r\n",
         (unsigned)drill_mode, (unsigned)drill_state, (unsigned)drill_freq_hz,
         (unsigned)drill_trig_valid, (unsigned)trig_period_us, trig_age_ms,
