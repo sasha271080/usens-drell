@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.7"
+#define MCU_FW_VERSION "1.8"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -2366,6 +2366,15 @@ static void drill_update(uint32_t dt_us)
     drill_off_us = 0u;
     return;
   }
+  if (released)
+  {
+    /* Курок отпущен: токовое задание сразу в ноль, не дожидаясь OFF-дебаунса. */
+    drill_request = 0u;
+    drill_i_limit = 0u;
+    drill_stall_us = 0u;
+    drill_run_handoff = 0u;
+    return;
+  }
 
   drill_request = 1u;
   drill_state_us += dt_us;
@@ -2391,8 +2400,16 @@ static void drill_update(uint32_t dt_us)
     }
   }
 
+  /* PA3 — отдельный верхний предел тока DR1; не переопределяет cl_from_pot/TL/TQ.
+     В DR1 tq_mode=0, поэтому tq_pot_raw — это отмасштабированное PA3 (0..CL). */
+  uint32_t cap = tq_pot_raw;
+  if (cap > current_limit_set) cap = current_limit_set;
+  if (cap < DRILL_I_CAP_MIN_DEF) cap = DRILL_I_CAP_MIN_DEF;
+  if (cap > current_limit_set) cap = current_limit_set;
+
   uint32_t base = drill_base_limit();
-  uint32_t imax = current_limit_set;
+  if (base > cap) base = cap;      /* ручка PA3 главнее оценки I_idle */
+  uint32_t imax = cap;
   uint32_t lim = base;
   if (lim > imax) lim = imax;
   uint32_t run_lim = lim;
@@ -2457,7 +2474,7 @@ static void drill_update(uint32_t dt_us)
          подъём потолка продолжается от текущего lim, а не скачком к run_lim. */
       drill_state = DRILL_RUN;
       drill_state_us = 0u;
-      drill_confirm_us = lim;   /* снимок предела для ограниченного подъёма в RUN */
+      drill_confirm_us = 0u;    /* аккумулятор плавного роста лимита в RUN */
       drill_stall_us = 0u;
       drill_run_handoff = 1u;   /* короткое окно разгона без накопления STALL */
     }
@@ -2476,15 +2493,24 @@ static void drill_update(uint32_t dt_us)
   }
   else
   {
-    /* RUN: линейная карта частоты курка в предел тока. */
+    /* RUN: линейная карта частоты курка от base до cap. */
     lim = run_lim;
     if (drill_state == DRILL_RUN)
     {
-      /* Продолжаем ограниченный подъём потолка после START→RUN: не быстрее
-         1 отсчёта/мс от снимка drill_confirm_us, пока не достигнем run_lim. */
-      uint32_t ramp_cap = drill_confirm_us +
-                          (drill_state_us / 1000u) * DRILL_RUN_BOOST_CNT_PER_MS;
-      if (lim > ramp_cap) lim = ramp_cap;
+      /* Вверх — плавно, не быстрее 1 отсчёта/мс от текущего drill_i_limit;
+         вниз (в т.ч. при уменьшении PA3) — немедленно. */
+      if (lim > (uint32_t)drill_i_limit)
+      {
+        uint32_t acc = drill_confirm_us + dt_us;
+        uint32_t step = (acc / 1000u) * DRILL_RUN_BOOST_CNT_PER_MS;
+        drill_confirm_us = acc % 1000u;
+        acc = (uint32_t)drill_i_limit + step;
+        if (lim > acc) lim = acc;
+      }
+      else
+      {
+        drill_confirm_us = 0u;
+      }
       if (drill_run_handoff && drill_state_us >= DRILL_RUN_HANDOFF_US)
         drill_run_handoff = 0u;
     }
@@ -2563,7 +2589,7 @@ static void drill_update(uint32_t dt_us)
       {
         drill_state = DRILL_RUN;
         drill_state_us = 0u;
-        drill_confirm_us = drill_i_limit; /* подъём продолжаем от текущего предела */
+        drill_confirm_us = 0u;    /* аккумулятор плавного роста лимита в RUN */
         drill_run_handoff = 0u;
       }
       drill_stall_us = 0u;

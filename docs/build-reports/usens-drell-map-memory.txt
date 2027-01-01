@@ -1,10 +1,9 @@
 Выдержка из Debug/usens.map (STM32CubeIDE 1.19.0, Debug O0, GNU Tools for STM32 13.3.1).
 Полный map не коммитится (.gitignore: Debug/), ниже — значимые строки памяти и стека.
-Сборка drell1-1.7: отсчёт отсутствия вращения в START начинается только после достижения
-target (исчерпаны доступные по курку/CL), порог 500 мс после target; общий таймаут START
-1,5 с, подъём START 2 отсчёта/мс, RUN после START→RUN 1 отсчёт/мс, окно STALL 300 мс и
-порог START max(150, rpm_set/20) сохранены. PB5/TRIP/interlock и прежние оптимизации
-(телеметрия, enc_spread_pct, heap-резерв 0, heap-стек 1328 Б) не менялись.
+Сборка drell1-1.8: в DR1 PA3 задаёт отдельный cap (CL-ограниченный, не cl_from_pot/TL/TQ),
+PA2 остаётся оборотами; карта курка base→cap, полный курок=cap, отпускание → 0; рост в RUN
+плавный 1 отсчёт/мс, снижение сразу; idle_valid не сбрасывается от PA3. START/STALL/защиты
+и прежние оптимизации (телеметрия, enc_spread_pct, heap-резерв 0, стек 1328 Б) сохранены.
 
 0x20005000                        _estack = (ORIGIN (RAM) + LENGTH (RAM))
 0x00000000                        _Min_Heap_Size = 0x0
@@ -28,7 +27,7 @@ target (исчерпаны доступные по курку/CL), порог 50
 (1024 Б); дополнительный запас сверх минимума — 0x130 = 304 Б.
 
 .su (static frame) ключевых функций: telemetry 328 Б, enc_spread_pct 80 Б (было 320 Б),
-mc_task 136 Б, button_task 32 Б, drill_update 128 Б, speed_and_limits 192 Б,
+mc_task 136 Б, button_task 32 Б, drill_update 136 Б, speed_and_limits 192 Б,
 trigger_update 40 Б, process_block 168 Б. Полный .su — в build-reports/usens-drell-mc.su.
 Это кадры самих функций; вложенные вызовы libc (snprintf) и прерывания в .su не входят.
 

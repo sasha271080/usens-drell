@@ -1,13 +1,13 @@
 STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (проект firmware), 2027-01-01.
 Команда: headless-build.bat -data <ws> -import <...\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка drell1-1.7: отсчёт отсутствия вращения в START начинается только после достижения
-target (доступные по курку/CL токовые возможности исчерпаны); порог 500 мс действует уже
-после достижения target, общий таймаут START 1,5 с сохранён. Подъём START 2 отсчёта/мс,
-в RUN после START→RUN — отдельная 1 отсчёт/мс; окно STALL 300 мс, порог START
-max(150, rpm_set/20), PB5, TRIP и аппаратные interlock сохранены.
+Сборка drell1-1.8: в DR1 PA3 задаёт отдельный верхний предел тока cap в рамках CL
+(отмасштабированное PA3, не cl_from_pot/TL/TQ; отдельный минимум DRILL_I_CAP_MIN_DEF=0);
+PA2 остаётся заданием оборотов. Карта курка линейно от base до cap, полный курок = cap;
+при отпускании токовое задание сразу 0. Рост лимита в RUN сглажен 1 отсчёт/мс, снижение
+применяется сразу; drill_idle_valid при смене PA3 не сбрасывается.
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  94964     792   19384  115140   1c1c4 usens.elf
+  95140     792   19384  115316   1c274 usens.elf
 
 Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2061).

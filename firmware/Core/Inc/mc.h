@@ -114,6 +114,7 @@
 #define DRILL_IDLE_MARGIN_MIN 100u
 #define DRILL_I_FLOOR_DEF     458u    /* ~0.55 А: минимальный ток раскрутки */
 #define DRILL_I_START_DEF     700u    /* ~0.84 А: стартовый предел           */
+#define DRILL_I_CAP_MIN_DEF   0u      /* отдельный нижний предел PA3 в DR1; не CN/DF/DP; уточнить на стенде */
 #define DRILL_AUTOSTOP_MS_DEF 350u
 #define DRILL_EA1_SETTLE_US   150000u /* после EA1: полное окно скорости MT6701 до DR1 */
 #define DRILL_STOP_MAX_RPM    5u      /* порог стоянки для входа/выхода drill, об/мин */
