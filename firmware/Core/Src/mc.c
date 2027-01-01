@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.1"
+#define MCU_FW_VERSION "1.2"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -438,22 +438,19 @@ static int32_t enc_read_rpm(void)
    0 = идеальный диск, 100 = разброс 10 %. Выводится в телеметрию. */
 static uint32_t enc_spread_pct(void)
 {
-  uint32_t copy[ENC_PPR];
+  uint32_t mn = 0xFFFFFFFFu, mx = 0u, s = 0u, nz = 0u;
+  uint32_t pm = __get_PRIMASK();
   __disable_irq();
   for (uint8_t i = 0; i < ENC_PPR; i++)
-    copy[i] = enc_ring[i];
-  __enable_irq();
-
-  uint32_t mn = 0xFFFFFFFFu, mx = 0u, s = 0u, nz = 0u;
-  for (uint8_t i = 0; i < ENC_PPR; i++)
   {
-    uint32_t p = copy[i];
+    uint32_t p = enc_ring[i];
     if (p == 0u) continue;
     nz++;
     if (p < mn) mn = p;
     if (p > mx) mx = p;
     s += p;
   }
+  if (!pm) __enable_irq();
   if (nz < 2u || s == 0u) return 0u;
   uint32_t avg = s / nz;
   if (avg == 0u) return 0u;
@@ -4125,13 +4122,13 @@ void mc_task(void)
    даёт фактический максимум использования: запас видно без отладчика.
    Заливка делается в mc_init(), то есть рано: тяжёлый путь (телеметрия со
    snprintf, USB, обработчики) идёт позже, его сигнатура и зацепит.
-   Нижняя граница заливки — _ebss + _Min_Heap_Size (0x100): область heap
-   не трогаем, но покрываем весь стек до границы с зарезервированным heap
-   (1072 Б при текущем map: _estack - (_ebss + 0x100)). */
+   Нижняя граница заливки — _ebss + _Min_Heap_Size. В прошивке куча не
+   используется (нет malloc/realloc), поэтому _Min_Heap_Size=0 и сигнатурой
+   покрывается весь доступный стек от _ebss до _estack (1328 Б по текущему map). */
 extern uint32_t _estack;          /* из STM32F103C8TX_FLASH.ld, вершина RAM */
 extern uint32_t _ebss;            /* конец .bss из linker script              */
 
-#define MC_HEAP_RESERVE  0x100u   /* = _Min_Heap_Size в linker script */
+#define MC_HEAP_RESERVE  0x000u   /* = _Min_Heap_Size в linker script */
 #define MC_STACK_SIGN    0xA5A5A5A5u
 #define MC_STACK_GUARD   32u      /* не заливать под самым SP */
 

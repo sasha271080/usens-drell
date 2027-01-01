@@ -1,10 +1,11 @@
 STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (проект firmware), 2027-01-01.
 Команда: headless-build.bat -data <ws> -import <...\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка после исправления гонки now/trig_last_us в trigger_update(), дробления телеметрии
-на короткие snprintf и перехода на версию drell1-1.1.
+Сборка drell1-1.2: удалена локальная копия кольца энкодера (enc_spread_pct 320->80 Б),
+heap-резерв 256 Б возвращён стеку (_Min_Heap_Size=0); гонка now/trig_last_us и дробление
+телеметрии из 1.1 сохранены.
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  95048     792   19640  115480   1c318 usens.elf
+  94932     792   19384  115108   1c1a4 usens.elf
 
 Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2063).
