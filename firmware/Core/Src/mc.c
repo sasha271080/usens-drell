@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.6"
+#define MCU_FW_VERSION "1.7"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -2428,18 +2428,26 @@ static void drill_update(uint32_t dt_us)
     if (rpm_u >= thr) drill_confirm_us += dt_us;
     else drill_confirm_us = 0u;
 
-    /* Нет даже медленного вращения (rpm < DRILL_START_PROGRESS_RPM)
-       подряд DRILL_START_NO_PROGRESS_US — не держим повышенный ток на
-       неподвижном валу. В START это время считаем в drill_stall_us (stm). */
+    /* Отсчёт невращения начинается только после достижения target: пока
+       предел тока ещё растёт, защита не должна срабатывать раньше, чем
+       исчерпаны доступные по курку/CL токовые возможности. В START это
+       время считаем в drill_stall_us (телеметрия stm). */
     if (rpm_u >= DRILL_START_PROGRESS_RPM)
     {
       drill_stall_us = 0u;
     }
-    else if (drill_stall_us < DRILL_START_NO_PROGRESS_US)
+    else if (lim >= target)
     {
-      drill_stall_us += dt_us;
-      if (drill_stall_us > DRILL_START_NO_PROGRESS_US)
-        drill_stall_us = DRILL_START_NO_PROGRESS_US;
+      if (drill_stall_us < DRILL_START_NO_PROGRESS_US)
+      {
+        drill_stall_us += dt_us;
+        if (drill_stall_us > DRILL_START_NO_PROGRESS_US)
+          drill_stall_us = DRILL_START_NO_PROGRESS_US;
+      }
+    }
+    else
+    {
+      drill_stall_us = 0u;
     }
 
     if (drill_confirm_us >= 100000u)
