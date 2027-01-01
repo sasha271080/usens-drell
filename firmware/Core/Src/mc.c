@@ -727,6 +727,7 @@ static volatile uint32_t trig_last_us   = 0u;
 static volatile uint16_t trig_period_us = 0u;
 static volatile uint8_t  trig_good      = 0u;
 static volatile uint8_t  trig_have      = 0u;
+static volatile uint8_t  trig_bad       = 0u;  /* подряд неверных периодов PB5 */
 
 static uint32_t drill_state_us       = 0u;
 static uint32_t drill_stall_us       = 0u;
@@ -745,11 +746,15 @@ static void trig_reset_atomic(void)
   __disable_irq();
   trig_have = 0u;
   trig_good = 0u;
+  trig_bad = 0u;
   trig_period_us = 0u;
   if (!pm) __enable_irq();
 }
 
-/* PB5, нарастающий фронт при enc_src=1: только измерение периода курка. */
+/* PB5, нарастающий фронт при enc_src=1: только измерение периода курка.
+   Одиночный сбой периода (помеха/дребезг) не снимает валидность сразу:
+   для этого нужны 3 неверных периода подряд; затем снова 3 годных.
+   Полная потеря фронтов и так ловится таймаутом 25 мс в trigger_update(). */
 void mc_trigger_edge(void)
 {
   uint32_t now = mc_us();
@@ -760,17 +765,23 @@ void mc_trigger_edge(void)
     {
       /* После долгой паузы начинаем накопление периода заново. */
       trig_good = 0u;
+      trig_bad = 0u;
       trig_period_us = 0u;
     }
     else if (d >= DRILL_PERIOD_MIN_US && d <= DRILL_PERIOD_MAX_US)
     {
       trig_period_us = (uint16_t)d;
       if (trig_good < 3u) trig_good++;
+      trig_bad = 0u;
     }
     else
     {
-      trig_good = 0u;
-      trig_period_us = 0u;
+      if (++trig_bad >= 3u)
+      {
+        trig_good = 0u;
+        trig_period_us = 0u;
+        trig_bad = 0u;
+      }
     }
   }
   trig_last_us = now;
@@ -2849,24 +2860,32 @@ static void speed_and_limits(uint32_t dt_us)
   /* --- I^2t: тепловая модель. ТЕПЕРЬ С ЗАЩЁЛКОЙ.
          Порог масштабируется под действующий current_limit, иначе при
          поднятии лимита защита срабатывала бы намного позже (квадрат
-         тока). current_limit учитывает и ручку PA3, и окно пуска. --- */
+         тока). current_limit учитывает и ручку PA3, и окно пуска.
+         При current_limit == 0 (drill-режим взведён, но ещё/уже не запущен)
+         порог th_max тоже был бы нулевым, и любой положительный шум тока
+         давал бы ложный TRIP_THERMAL. Пока предел нулевой, защиту не
+         интегрируем и не взводим, а старый интеграл медленно охлаждаем. --- */
   if (thermal_enable)
   {
-    int32_t ie = mc_i_meas - (int32_t)current_limit;
-    if (ie > 0) thermal_integral += (uint32_t)(ie * ie) / 640u;
-    else if (thermal_integral > 0) thermal_integral -= thermal_integral / 2560u;
-
     uint32_t th_max = (uint32_t)(((uint64_t)THERMAL_MAX_LIMIT
                        * current_limit * current_limit)
                        / ((uint64_t)CURRENT_LIMIT * CURRENT_LIMIT));
-    if (th_max > 0u)
+    if (current_limit > 0u && th_max > 0u)
     {
+      int32_t ie = mc_i_meas - (int32_t)current_limit;
+      if (ie > 0) thermal_integral += (uint32_t)(ie * ie) / 640u;
+      else if (thermal_integral > 0) thermal_integral -= thermal_integral / 2560u;
+
       uint32_t p = (uint32_t)(((uint64_t)thermal_integral * 1000u) / th_max);
       mc_thi_pm = (p > 1000u) ? 1000u : p;
+      if (thermal_integral > th_max)
+        trip_set(TRIP_THERMAL);
     }
-    else mc_thi_pm = 0u;
-    if (thermal_integral > th_max)
-      trip_set(TRIP_THERMAL);
+    else
+    {
+      if (thermal_integral > 0) thermal_integral -= thermal_integral / 2560u;
+      mc_thi_pm = 0u;
+    }
   }
   else { thermal_integral = 0; mc_thi_pm = 0u; }
 
