@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.4"
+#define MCU_FW_VERSION "1.5"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -733,6 +733,7 @@ static uint32_t drill_stall_us       = 0u;
 static uint32_t drill_debounce_us    = 0u;
 static uint32_t drill_off_us         = 0u;
 static uint32_t drill_confirm_us     = 0u;
+static uint8_t  drill_run_handoff   = 0u;   /* 1 — окно разгона сразу после START→RUN */
 static uint32_t drill_idle_us        = 0u;
 static uint32_t drill_rpm_pause_us   = 0u;
 static uint16_t drill_idle_rpm       = 0u;
@@ -2305,6 +2306,7 @@ static void drill_update(uint32_t dt_us)
         drill_idle_valid = 0u;
         drill_idle_us = 0u;
         drill_idle_rpm = 0u;
+        drill_run_handoff = 0u;
       }
     }
     else drill_debounce_us = 0u;
@@ -2443,11 +2445,13 @@ static void drill_update(uint32_t dt_us)
     if (drill_confirm_us >= 100000u)
     {
       /* START подтвердил вращение — сразу переходим в RUN: предел по курку
-         применяется уже в RUN, без таймаута стабилизации SETTLE. */
+         применяется уже в RUN, без таймаута стабилизации SETTLE. В RUN
+         подъём потолка продолжается от текущего lim, а не скачком к run_lim. */
       drill_state = DRILL_RUN;
       drill_state_us = 0u;
-      drill_confirm_us = 0u;
+      drill_confirm_us = lim;   /* снимок предела для ограниченного подъёма в RUN */
       drill_stall_us = 0u;
+      drill_run_handoff = 1u;   /* короткое окно разгона без накопления STALL */
     }
     else if (drill_stall_us >= DRILL_START_NO_PROGRESS_US ||
              drill_state_us >= DRILL_START_TIMEOUT_US)
@@ -2466,6 +2470,17 @@ static void drill_update(uint32_t dt_us)
   {
     /* RUN: линейная карта частоты курка в предел тока. */
     lim = run_lim;
+    if (drill_state == DRILL_RUN)
+    {
+      /* Продолжаем ограниченный подъём потолка после START→RUN: не быстрее
+         1 отсчёта/мс от снимка drill_confirm_us, пока не достигнем run_lim. */
+      uint32_t ramp_cap = drill_confirm_us +
+                          (drill_state_us / 1000u) * DRILL_START_BOOST_CNT_PER_MS;
+      if (lim > ramp_cap) lim = ramp_cap;
+      if (drill_run_handoff && drill_state_us >= DRILL_RUN_HANDOFF_US)
+        drill_run_handoff = 0u;
+    }
+    if (lim > imax) lim = imax;
     drill_i_limit = (uint16_t)lim;
 
     /* Адаптивная оценка I_idle: медленно, только в установившемся RUN. */
@@ -2505,9 +2520,10 @@ static void drill_update(uint32_t dt_us)
       }
     }
 
-    /* STALL: низкие обороты + ток у предела + нагрузка/ШИМ, выдержка. */
+    /* STALL: низкие обороты + ток у предела + нагрузка/ШИМ, выдержка.
+       Сразу после START→RUN короткое окно не накапливает stall. */
     uint8_t pending = 0u;
-    if (drill_autostop_en && drill_rpm_pause_us == 0u)
+    if (drill_autostop_en && drill_rpm_pause_us == 0u && !drill_run_handoff)
     {
       uint32_t stall_rpm = (set_u * 30u) / 100u;
       if (stall_rpm < 200u) stall_rpm = 200u;
@@ -2529,6 +2545,7 @@ static void drill_update(uint32_t dt_us)
       {
         drill_state = DRILL_STALL;
         drill_state_us = 0u;
+        drill_run_handoff = 0u;
       }
       drill_stall_us += dt_us;
     }
@@ -2538,6 +2555,8 @@ static void drill_update(uint32_t dt_us)
       {
         drill_state = DRILL_RUN;
         drill_state_us = 0u;
+        drill_confirm_us = drill_i_limit; /* подъём продолжаем от текущего предела */
+        drill_run_handoff = 0u;
       }
       drill_stall_us = 0u;
     }

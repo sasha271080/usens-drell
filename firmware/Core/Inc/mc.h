@@ -107,6 +107,7 @@
 #define DRILL_START_BOOST_CNT_PER_MS 1u /* подъём предела START к RUN-пределу, отсчёты АЦП/мс (1000/с) */
 #define DRILL_START_PROGRESS_RPM 10u    /* вращение, считающееся прогрессом на старте */
 #define DRILL_START_NO_PROGRESS_US 500000u /* нет вращения 500 мс — прекратить START (srs=2) */
+#define DRILL_RUN_HANDOFF_US  300000u   /* окно разгона после START→RUN без накопления STALL */
 #define DRILL_SETTLE_MS       400u
 #define DRILL_SETTLE_CONFIRM_US 300000u
 #define DRILL_IDLE_MARGIN_MIN 100u

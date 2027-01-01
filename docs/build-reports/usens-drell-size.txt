@@ -1,13 +1,14 @@
 STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (проект firmware), 2027-01-01.
 Команда: headless-build.bat -data <ws> -import <...\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка drell1-1.4: по рекомендации Copilot порог подтверждения START снижен до
-max(150, rpm_set/20) (100 мс), предел START ограниченно поднимается от DP к
-RUN-пределу по курку со скоростью 1 отсчёт/мс, не выше CL; при отсутствии вращения
-(<10 об/мин) 500 мс или общем таймауте 1,5 с — AUTOSTOP (srs=2). SETTLE/srs=4
-и stall DS1 не возвращены; PB5, TRIP и аппаратные interlock сохранены.
+Сборка drell1-1.5: по ревью Copilot ограниченный подъём потолка продолжается и после
+START→RUN — от снимка предела при переходе к run_lim со скоростью 1 отсчёт/мс, без
+скачка; сразу после START→RUN 300 мс не накапливается STALL, затем DS1 работает как
+раньше. Сохранены из 1.4: порог START max(150, rpm_set/20), подъём от DP к RUN-пределу,
+останов при отсутствии вращения 500 мс или таймауте 1,5 с (srs=2); PB5, TRIP,
+аппаратные interlock и stall DS1 сохранены.
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  94796     792   19384  114972   1c11c usens.elf
+  94948     792   19384  115124   1c1b4 usens.elf
 
 Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2061).
