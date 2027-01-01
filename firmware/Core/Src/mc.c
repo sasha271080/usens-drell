@@ -30,8 +30,10 @@
 #include <math.h>
 #include <stdint.h>
 
-/* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "drell1"
+/* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
+   При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
+#define MCU_FW_VERSION "1.0"
+#define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
