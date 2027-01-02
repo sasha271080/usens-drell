@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.12"
+#define MCU_FW_VERSION "1.13"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -756,6 +756,7 @@ static uint8_t  drill_boot_lock      = 0u;   /* после reboot DR1: ждём 
 static uint8_t  cfg_boot_enc_src     = 0u;
 static uint8_t  cfg_boot_drill_mode  = 0u;
 static uint8_t  drill_run_handoff   = 0u;   /* 1 — окно разгона сразу после START→RUN */
+static uint32_t drill_map_lim        = 0u;   /* последний предел по частоте курка для краткого holdover */
 static uint32_t drill_idle_us        = 0u;
 static uint32_t drill_rpm_pause_us   = 0u;
 static uint16_t drill_idle_rpm       = 0u;
@@ -833,6 +834,7 @@ static void drill_reset_internal(void)
   drill_confirm_us = 0u;
   drill_idle_us = 0u;
   drill_rpm_pause_us = 0u;
+  drill_map_lim = 0u;
   drill_idle_rpm = 0u;
   drill_state_ms = 0u;
   drill_stall_ms = 0u;
@@ -2690,9 +2692,32 @@ static void drill_update(uint32_t dt_us)
   uint32_t imax = cap;
   uint32_t lim = base;
   if (lim > imax) lim = imax;
-  /* В RUN/STALL верхний предел задаёт PA3; частота курка используется только
-     для бинарного состояния нажат/отпущен и больше не пересчитывает ток. */
+
+  /* Грубое управление пределом тока курком в рамках PA3:
+     F_ON..F_MAP линейно от base до cap. Используется только свежая качественная
+     средняя частота; при кратком пережидании в RUN частота не подставляется,
+     удерживается последний рассчитанный предел. */
   uint32_t run_lim = imax;
+  if (drill_trig_valid)
+  {
+    uint32_t x = 0u;
+    const uint32_t fspan = (uint32_t)(DRILL_F_MAP_HZ - DRILL_F_ON_HZ);
+    if (drill_freq_hz > DRILL_F_ON_HZ)
+    {
+      x = (uint32_t)(drill_freq_hz - DRILL_F_ON_HZ);
+      if (x > fspan) x = fspan;
+    }
+    run_lim = base + (x * (imax - base)) / fspan;
+    if (run_lim < base) run_lim = base;
+    if (run_lim > imax) run_lim = imax;
+    drill_map_lim = run_lim;
+  }
+  else if (hold_ok)
+  {
+    run_lim = drill_map_lim;
+    if (run_lim < base) run_lim = base;
+    if (run_lim > imax) run_lim = imax;
+  }
 
   if (drill_state == DRILL_START)
   {
@@ -2764,7 +2789,7 @@ static void drill_update(uint32_t dt_us)
   }
   else
   {
-    /* RUN/STALL: предел тока — PA3 (cap); частота курка в ток не переводится. */
+    /* RUN/STALL: предел от base до PA3 cap по частоте курка (см. run_lim). */
     lim = run_lim;
     if (drill_state == DRILL_RUN)
     {

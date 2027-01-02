@@ -1,17 +1,16 @@
 STM32CubeIDE 1.19.0 headless, конфигурация firmware/Debug (имя проекта usens2 drell), 2027-01-02.
 Команда: headless-build.bat -data <ws> -import <usens-drell\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка drell1-1.12: rolling-оценка качества PB5 (окно 20 мс, 4 корзины по 5 мс, стартовые
-MIN_GOOD=4, BAD_PCT=25) и гистерезис RELEASED/PRESSED/UNKNOWN. Короткие <140 мкс игнорируются,
-длинные >3000 мкс идут в bad; решения о пуске/останове не в ISR. Потеря качества отсчитывается
-от последнего качественного окна; стартовый таймаут 50 мс, переживание только в RUN при ранее
-подтверждённом PRESSED. В START/SETTLE/STALL потеря сразу даёт srs=5; после таймаута — srs=5,
-автозапуска нет; защёлка снимается только по измеренному отпусканию <=650 Гц за 100 мс.
-Карта «частота курка → ток» удалена: в RUN/STALL предел задаёт PA3. JSON/CSV/панель не менялись;
-локальные счётчики trig_diag_grace_count/trig_diag_loss_count/trig_diag_grace_max_us.
+Сборка drell1-1.13: сохранены rolling-качество PB5 (20 мс, 4 корзины по 5 мс, MIN_GOOD=4,
+BAD_PCT=25) и гистерезис RELEASED/PRESSED/UNKNOWN из 1.12; возвращена грубая карта
+«частота курка → предел тока» в пределах PA3: base..cap линейно на 850..5400 Гц по свежей
+качественной средней частоте. В кратком пережидании RUN удерживается последний drill_map_lim
+(не выше PA3 cap); после 50 мс — srs=5; в START/SETTLE/STALL потеря сразу даёт srs=5.
+PA3 остаётся потолком, CL — абсолютным максимумом; карта из holdover-частоты не строится.
+JSON/CSV/панель не менялись. Состояние 1.12 сохранено тегом drell1-1.12 и docs/34.
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  97548     796   19448  117792   1cc20 usens.elf
+  97772     796   19456  118024   1cd08 usens.elf
 
-Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2218).
-RAM: _ebss=0x20004b18, _estack=0x20005000, свободно под стек 0x4e8=1256 Б.
+Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2220).
+RAM: _ebss=0x20004b20, _estack=0x20005000, свободно под стек 0x4e0=1248 Б.
