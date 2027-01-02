@@ -95,12 +95,19 @@
  * ========================================================================== */
 #define DRILL_F_OFF_HZ        650u
 #define DRILL_F_ON_HZ         850u
-#define DRILL_F_MAP_HZ        5400u
+#define DRILL_F_MAP_HZ        5400u  /* исторически; карта «частота курка → ток» больше не используется */
 #define DRILL_PERIOD_MIN_US   140u
 #define DRILL_PERIOD_MAX_US   3000u
-#define DRILL_TRIG_TIMEOUT_US 25000u  /* свежая валидность PB5: не более 25 мс от фронта */
-#define DRILL_TRIG_HOLDOVER_US 5000u  /* дополнительный grace только в RUN/STALL (25+5=30 мс) */
-#define DRILL_TRIG_GAP_MAX_US (DRILL_TRIG_TIMEOUT_US + DRILL_TRIG_HOLDOVER_US)
+/* Rolling-оценка качества PB5: окно 20 мс из 4 корзин по 5 мс.
+   MIN_GOOD/BAD_PCT — стартовые значения для стенда; подобрать по осциллографу
+   на PB5 у STM32 и реальном диапазоне частот курка. */
+#define DRILL_TRIG_QUAL_WINDOW_US 20000u
+#define DRILL_TRIG_QUAL_BUCKET_US (DRILL_TRIG_QUAL_WINDOW_US / 4u)
+#define DRILL_TRIG_QUAL_MIN_GOOD  4u
+#define DRILL_TRIG_QUAL_BAD_PCT   25u
+/* Останов при устойчивой потере качества потока; в RUN допускается только
+   ограниченное ожидание (не более 50 мс от последнего качественного окна). */
+#define DRILL_TRIG_LOSS_TIMEOUT_US 50000u
 #define DRILL_ON_DEB_US       25000u
 #define DRILL_OFF_DEB_US      25000u
 #define DRILL_RELEASE_US      100000u

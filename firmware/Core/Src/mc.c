@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.11"
+#define MCU_FW_VERSION "1.12"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -723,23 +723,29 @@ volatile uint16_t drill_auto_stop_ms = DRILL_AUTOSTOP_MS_DEF;
 volatile uint16_t drill_state_ms    = 0u;
 volatile uint16_t drill_stall_ms    = 0u;
 
+/* PB5: ISR только считает периоды в rolling-корзины; решения о курке и
+   остановках принимаются в trigger_update()/drill_update(), не в ISR. */
 static volatile uint32_t trig_last_us   = 0u;
 static volatile uint16_t trig_period_us = 0u;
-static volatile uint8_t  trig_good      = 0u;
 static volatile uint8_t  trig_have      = 0u;
-static volatile uint8_t  trig_bad       = 0u;  /* подряд неверных периодов PB5 */
-/* Последний реальный фронт с валидным периодом — только для ограниченного
-   holdover в RUN/STALL. В ISR не принимаются решения о состоянии дрели. */
-static volatile uint32_t trig_last_valid_us      = 0u;
-static volatile uint16_t trig_last_valid_period_us = 0u;
-static uint8_t  trig_holdover_active    = 0u;
-static uint16_t trig_holdover_hz        = 0u;
-static uint32_t trig_holdover_deadline_us = 0u;
-static uint32_t trig_holdover_start_us  = 0u;
+#define TRIG_Q_N 4u   /* 4 корзины по 5 мс = окно качества 20 мс */
+static volatile uint16_t trig_q_good[TRIG_Q_N];
+static volatile uint16_t trig_q_bad[TRIG_Q_N];
+static volatile uint32_t trig_q_sum_us[TRIG_Q_N];
+static uint8_t  trig_q_idx = 0u;
+static uint32_t trig_q_tick_us = 0u;
+static uint8_t  trig_q_init = 0u;
+/* Гистерезисное состояние курка: RELEASED/PRESSED/UNKNOWN. */
+enum { TRIG_UNKNOWN = 0u, TRIG_RELEASED = 1u, TRIG_PRESSED = 2u };
+static uint8_t  trig_state = TRIG_UNKNOWN;
+static uint8_t  trig_signal_lost = 1u;
+static uint32_t trig_last_quality_us = 0u;
+static uint8_t  trig_grace_active = 0u;
+static uint32_t trig_grace_start_us = 0u;
 /* Локальная диагностика для отладчика/стенда; JSON/CSV/панель не меняются. */
-static volatile uint32_t trig_diag_holdover_count = 0u;
-static volatile uint32_t trig_diag_gap_max_us     = 0u;
-static volatile uint32_t trig_diag_holdover_max_us = 0u;
+static volatile uint32_t trig_diag_grace_count = 0u;
+static volatile uint32_t trig_diag_loss_count  = 0u;
+static volatile uint32_t trig_diag_grace_max_us = 0u;
 
 static uint32_t drill_state_us       = 0u;
 static uint32_t drill_stall_us       = 0u;
@@ -761,75 +767,53 @@ static void trig_reset_atomic(void)
   uint32_t pm = __get_PRIMASK();
   __disable_irq();
   trig_have = 0u;
-  trig_good = 0u;
-  trig_bad = 0u;
   trig_period_us = 0u;
-  trig_last_valid_period_us = 0u;
-  trig_last_valid_us = 0u;
-  trig_holdover_active = 0u;
-  trig_holdover_hz = 0u;
-  trig_holdover_deadline_us = 0u;
-  trig_holdover_start_us = 0u;
+  trig_last_us = 0u;
+  trig_q_idx = 0u;
+  trig_q_tick_us = 0u;
+  trig_q_init = 0u;
+  for (uint8_t i = 0; i < TRIG_Q_N; i++)
+  {
+    trig_q_good[i] = 0u;
+    trig_q_bad[i] = 0u;
+    trig_q_sum_us[i] = 0u;
+  }
+  trig_state = TRIG_UNKNOWN;
+  trig_signal_lost = 1u;
+  trig_last_quality_us = 0u;
+  trig_grace_active = 0u;
+  trig_grace_start_us = 0u;
   if (!pm) __enable_irq();
 }
 
-/* PB5, нарастающий фронт при enc_src=1: измерение периода курка.
-   Одиночный сбой периода (помеха/дребезг) не снимает валидность сразу:
-   для этого нужны 3 неверных периода подряд; затем снова 3 годных.
-   Свежая валидность живёт 25 мс; после неё в RUN/STALL допускается
-   ограниченный holdover до DRILL_TRIG_GAP_MAX_US (25+5=30 мс) от
-   последнего реального валидного фронта. В ISR решений о дрели нет. */
+/* PB5, нарастающий фронт при enc_src=1. ISR только классифицирует период
+   и пополняет текущую rolling-корзину; никаких решений о пуске/остановке
+   и сбросе всего качества из-за одного/нескольких неверных периодов нет.
+   Короткие интервалы <140 мкс — импульсная помеха, их игнорируем, не
+   сдвигая опорный фронт. Длинные периоды >3000 мкс идут в счётчик bad. */
 void mc_trigger_edge(void)
 {
   uint32_t now = mc_us();
-  if (trig_have)
+  if (!trig_have)
   {
-    uint32_t d = now - trig_last_us;
-    if (d > DRILL_TRIG_GAP_MAX_US)
-    {
-      /* Дольше жёсткого предела: период и последняя валидная частота
-         больше не годятся даже для кратковременного holdover. */
-      trig_good = 0u;
-      trig_bad = 0u;
-      trig_period_us = 0u;
-      trig_last_valid_period_us = 0u;
-      trig_last_valid_us = 0u;
-    }
-    else if (d > DRILL_TRIG_TIMEOUT_US)
-    {
-      /* Пауза 25..30 мс: период для свежей валидности не годится, но
-         последний валидный период сохраняем до истечения holdover. */
-      trig_good = 0u;
-      trig_bad = 0u;
-      trig_period_us = 0u;
-    }
-    else if (d >= DRILL_PERIOD_MIN_US && d <= DRILL_PERIOD_MAX_US)
-    {
-      trig_period_us = (uint16_t)d;
-      trig_last_valid_period_us = (uint16_t)d;
-      trig_last_valid_us = now;
-      if (trig_good < 3u) trig_good++;
-      trig_bad = 0u;
-    }
-    else if (d < DRILL_PERIOD_MIN_US)
-    {
-      /* Слишком короткий интервал — импульсная помеха (например, 30 кГц ШИМ).
-         Не сдвигаем опорный фронт и не сбрасываем валидность: следующий
-         реальный фронт даст правильный период. */
-      return;
-    }
-    else
-    {
-      if (++trig_bad >= 3u)
-      {
-        trig_good = 0u;
-        trig_period_us = 0u;
-        trig_bad = 0u;
-      }
-    }
+    trig_last_us = now;
+    trig_have = 1u;
+    return;
   }
+  uint32_t d = now - trig_last_us;
+  if (d < DRILL_PERIOD_MIN_US) return;   /* короткий глитч — не период */
   trig_last_us = now;
-  trig_have = 1u;
+  uint8_t qi = trig_q_idx;
+  if (d <= DRILL_PERIOD_MAX_US)
+  {
+    trig_period_us = (uint16_t)d;
+    if (trig_q_good[qi] < 0xFFFFu) trig_q_good[qi]++;
+    if (trig_q_sum_us[qi] <= 0xFFFFFFFFu - d) trig_q_sum_us[qi] += d;
+  }
+  else
+  {
+    if (trig_q_bad[qi] < 0xFFFFu) trig_q_bad[qi]++;
+  }
 }
 
 static void drill_reset_internal(void)
@@ -2349,108 +2333,135 @@ typedef char loop_trace_size_check[(sizeof(LoopTrace_t) == 16u) ? 1 : -1];
  * ========================================================================== */
 static void trigger_update(void)
 {
-  /* now/last/last_valid снимаем в одной критической секции: EXTI PB5 не
-     должен успеть обновить их между чтениями, иначе age переполнится. */
+  /* Вся работа с корзинами — под короткой критической секцией: EXTI PB5
+     только добавляет счётчики в текущую корзину, а здесь мы её вращаем. */
   uint32_t pm = __get_PRIMASK();
   __disable_irq();
   uint32_t now = mc_us();
-  uint32_t last = trig_last_us;
-  uint32_t last_valid = trig_last_valid_us;
-  uint16_t period = trig_period_us;
-  uint16_t last_period = trig_last_valid_period_us;
-  uint8_t good = trig_good;
-  uint8_t have = trig_have;
-  uint32_t age = now - last;
-
-  /* Жёсткий предел отсутствия реальных фронтов: только после него
-     сбрасываем измерение полностью. До 25 мс сигнал считается свежим;
-     25..30 мс — ограниченный holdover (решение о нём принимает drill_update). */
-  if (have && age > DRILL_TRIG_GAP_MAX_US)
+  if (!trig_q_init)
   {
-    trig_have = 0u;
-    trig_good = 0u;
-    trig_bad = 0u;
-    trig_period_us = 0u;
-    trig_last_valid_period_us = 0u;
-    trig_last_valid_us = 0u;
-    have = 0u;
-    good = 0u;
-    period = 0u;
-    last_valid = 0u;
-    last_period = 0u;
+    for (uint8_t i = 0; i < TRIG_Q_N; i++)
+    {
+      trig_q_good[i] = 0u;
+      trig_q_bad[i] = 0u;
+      trig_q_sum_us[i] = 0u;
+    }
+    trig_q_idx = 0u;
+    trig_q_tick_us = now;
+    trig_q_init = 1u;
+  }
+  else
+  {
+    uint32_t elapsed = now - trig_q_tick_us;
+    if (elapsed >= DRILL_TRIG_QUAL_BUCKET_US)
+    {
+      uint32_t steps = elapsed / DRILL_TRIG_QUAL_BUCKET_US;
+      if (steps >= TRIG_Q_N)
+      {
+        for (uint8_t i = 0; i < TRIG_Q_N; i++)
+        {
+          trig_q_good[i] = 0u;
+          trig_q_bad[i] = 0u;
+          trig_q_sum_us[i] = 0u;
+        }
+        trig_q_idx = 0u;
+        trig_q_tick_us = now;
+      }
+      else
+      {
+        for (uint32_t s = 0; s < steps; s++)
+        {
+          trig_q_idx = (uint8_t)((trig_q_idx + 1u) & (TRIG_Q_N - 1u));
+          trig_q_good[trig_q_idx] = 0u;
+          trig_q_bad[trig_q_idx] = 0u;
+          trig_q_sum_us[trig_q_idx] = 0u;
+        }
+        trig_q_tick_us += steps * DRILL_TRIG_QUAL_BUCKET_US;
+      }
+    }
+  }
+  uint32_t good = 0u, bad = 0u, period_sum = 0u;
+  for (uint8_t i = 0; i < TRIG_Q_N; i++)
+  {
+    good += trig_q_good[i];
+    bad += trig_q_bad[i];
+    period_sum += trig_q_sum_us[i];
   }
   if (!pm) __enable_irq();
 
-  uint8_t fresh = 0u;
-  if (enc_src && have && good >= 3u &&
-      period >= DRILL_PERIOD_MIN_US && period <= DRILL_PERIOD_MAX_US &&
-      age <= DRILL_TRIG_TIMEOUT_US)
-    fresh = 1u;
-
-  if (fresh)
+  uint8_t q_ok = 0u;
+  uint16_t freq = 0u;
+  if (enc_src && good >= DRILL_TRIG_QUAL_MIN_GOOD && period_sum > 0u)
   {
-    if (trig_holdover_active)
+    uint32_t avg = period_sum / good;
+    if (avg >= DRILL_PERIOD_MIN_US && avg <= DRILL_PERIOD_MAX_US)
     {
-      uint32_t d = now - trig_holdover_start_us;
-      if (d > trig_diag_holdover_max_us) trig_diag_holdover_max_us = d;
+      uint32_t total = good + bad;
+      /* 4 корзины × uint16: total <= 524280, поэтому счётчики в 32 битах
+         не переполняются (total*25 < 13.2 млн). */
+      if (bad == 0u ||
+          (bad * 100u <= total * DRILL_TRIG_QUAL_BAD_PCT))
+      {
+        uint32_t f = 1000000UL / avg;
+        if (f > 65535UL) f = 65535UL;
+        freq = (uint16_t)f;
+        q_ok = 1u;
+      }
     }
-    trig_holdover_active = 0u;
-    trig_holdover_hz = 0u;
-    trig_holdover_deadline_us = 0u;
-    drill_trig_valid = 1u;
-    drill_freq_hz = (uint16_t)(1000000UL / (uint32_t)period);
-    return;
   }
 
   if (!enc_src)
   {
-    trig_holdover_active = 0u;
-    trig_holdover_hz = 0u;
-    trig_holdover_deadline_us = 0u;
+    trig_state = TRIG_UNKNOWN;
+    trig_signal_lost = 1u;
+    trig_grace_active = 0u;
     drill_trig_valid = 0u;
     drill_freq_hz = 0u;
     return;
   }
 
-  /* Holdover — только устаревшая оценка после ранее свежих измерений.
-     Дедлайн фиксируется от последнего реального валидного фронта и не
-     продлевается возвращающимися/шумовыми фронтами. */
-  uint32_t valid_age = (last_valid != 0u) ? (now - last_valid) : 0xFFFFFFFFu;
-  if (!trig_holdover_active)
+  if (q_ok)
   {
-    if (last_valid != 0u &&
-        last_period >= DRILL_PERIOD_MIN_US && last_period <= DRILL_PERIOD_MAX_US &&
-        valid_age > DRILL_TRIG_TIMEOUT_US && valid_age <= DRILL_TRIG_GAP_MAX_US)
+    if (trig_grace_active)
     {
-      trig_holdover_active = 1u;
-      trig_holdover_start_us = now;
-      trig_holdover_deadline_us = last_valid + DRILL_TRIG_GAP_MAX_US;
-      trig_holdover_hz = (uint16_t)(1000000UL / (uint32_t)last_period);
-      trig_diag_holdover_count++;
-      if (age > trig_diag_gap_max_us) trig_diag_gap_max_us = age;
+      uint32_t d = now - trig_grace_start_us;
+      if (d > trig_diag_grace_max_us) trig_diag_grace_max_us = d;
+      trig_grace_active = 0u;
     }
+    trig_last_quality_us = now;
+    trig_signal_lost = 0u;
+    if (freq >= DRILL_F_ON_HZ)
+      trig_state = TRIG_PRESSED;
+    else if (freq <= DRILL_F_OFF_HZ)
+      trig_state = TRIG_RELEASED;
+    /* Между F_OFF и F_ON сохраняем предыдущее состояние (гистерезис). */
+    drill_trig_valid = 1u;
+    drill_freq_hz = freq;
+    return;
   }
-  else if ((int32_t)(now - trig_holdover_deadline_us) >= 0)
+
+  /* Качество потока сейчас не подтверждено. Состояние курка сохраняем
+     только до таймаута потери; отпускание/пуск по нему не разрешаем. */
+  uint32_t loss_age = (trig_last_quality_us != 0u)
+                    ? (now - trig_last_quality_us) : 0xFFFFFFFFu;
+  if (trig_last_quality_us == 0u || loss_age > DRILL_TRIG_LOSS_TIMEOUT_US)
   {
-    uint32_t d = now - trig_holdover_start_us;
-    if (d > trig_diag_holdover_max_us) trig_diag_holdover_max_us = d;
-    trig_holdover_active = 0u;
-    trig_holdover_hz = 0u;
-    trig_holdover_deadline_us = 0u;
-
-    /* Жёсткий предел истёк: обнуляем измерение, чтобы после возврата
-       сигнала потребовались три новых валидных периода. */
-    pm = __get_PRIMASK();
-    __disable_irq();
-    trig_have = 0u;
-    trig_good = 0u;
-    trig_bad = 0u;
-    trig_period_us = 0u;
-    trig_last_valid_period_us = 0u;
-    trig_last_valid_us = 0u;
-    if (!pm) __enable_irq();
+    if (!trig_signal_lost) trig_diag_loss_count++;
+    trig_signal_lost = 1u;
+    trig_state = TRIG_UNKNOWN;
+    trig_grace_active = 0u;
   }
-
+  else
+  {
+    if (!trig_grace_active)
+    {
+      trig_grace_active = 1u;
+      trig_grace_start_us = now;
+      trig_diag_grace_count++;
+    }
+    uint32_t d = now - trig_grace_start_us;
+    if (d > trig_diag_grace_max_us) trig_diag_grace_max_us = d;
+  }
   drill_trig_valid = 0u;
   drill_freq_hz = 0u;
 }
@@ -2504,14 +2515,13 @@ static void drill_update(uint32_t dt_us)
 
   uint32_t set_u = (mc_rpm_set < 0) ? (uint32_t)(-mc_rpm_set) : (uint32_t)mc_rpm_set;
   uint32_t rpm_u = (mc_rpm_meas < 0) ? (uint32_t)(-mc_rpm_meas) : (uint32_t)mc_rpm_meas;
-  uint8_t pressed = (drill_trig_valid && drill_freq_hz >= DRILL_F_ON_HZ) ? 1u : 0u;
-  uint8_t released = (drill_trig_valid && drill_freq_hz <= DRILL_F_OFF_HZ) ? 1u : 0u;
-  /* Holdover — только в уже установленном RUN/STALL и только после свежих
-     измерений. Он не даёт разрешения на старт и не подтверждает отпускание. */
-  uint8_t hold_ok = ((drill_state == DRILL_RUN || drill_state == DRILL_STALL) &&
-                     !drill_trig_valid && trig_holdover_active) ? 1u : 0u;
-  uint16_t freq_eff = drill_trig_valid ? drill_freq_hz :
-                      (hold_ok ? trig_holdover_hz : 0u);
+  uint8_t pressed = (drill_trig_valid && trig_state == TRIG_PRESSED) ? 1u : 0u;
+  uint8_t released = (drill_trig_valid && trig_state == TRIG_RELEASED) ? 1u : 0u;
+  /* Ограниченное пережидание кратковременной потери качества — только в уже
+     установленном RUN. Оно не даёт разрешения на старт, не подтверждает
+     отпускание, не сообщает валидную частоту и не маскирует STALL. */
+  uint8_t hold_ok = ((drill_state == DRILL_RUN) && !drill_trig_valid &&
+                     !trig_signal_lost && trig_state == TRIG_PRESSED) ? 1u : 0u;
   uint8_t hw_on = (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4) == GPIO_PIN_RESET) ? 1u : 0u;
   uint8_t inhibited = (!mc_armed || inverter_sw == 2u || ol_mode || !hw_on) ? 1u : 0u;
 
@@ -2604,10 +2614,11 @@ static void drill_update(uint32_t dt_us)
     return;
   }
 
-  /* Пропажа/невалидность PB5: в RUN/STALL допускается ограниченный holdover
-     (25+5=30 мс от последнего валидного фронта); в START/SETTLE и остальных
-     состояниях потеря сразу защёлкивает srs=5. Снятие защёлки — только после
-     реально измеренной частоты <= F_OFF в течение DRILL_RELEASE_US. */
+  /* Пропажа/невалидность PB5: в RUN допускается ограниченное пережидание до
+     DRILL_TRIG_LOSS_TIMEOUT_US от последнего качественного окна; в START,
+     SETTLE, STALL и остальных состояниях потеря сразу защёлкивает srs=5.
+     Снятие защёлки — только после реально измеренной частоты <= F_OFF в
+     течение DRILL_RELEASE_US, но не по тишине/потере сигнала. */
   if (!drill_trig_valid && !hold_ok)
   {
     drill_state = DRILL_AUTOSTOP;
@@ -2679,16 +2690,9 @@ static void drill_update(uint32_t dt_us)
   uint32_t imax = cap;
   uint32_t lim = base;
   if (lim > imax) lim = imax;
-  uint32_t run_lim = lim;
-  if (imax > base)
-  {
-    uint32_t x = 0u;
-    if (freq_eff > DRILL_F_ON_HZ) x = (uint32_t)(freq_eff - DRILL_F_ON_HZ);
-    const uint32_t fspan = (uint32_t)(DRILL_F_MAP_HZ - DRILL_F_ON_HZ);
-    if (x > fspan) x = fspan;
-    run_lim = base + (x * (imax - base)) / fspan;
-    if (run_lim > imax) run_lim = imax;
-  }
+  /* В RUN/STALL верхний предел задаёт PA3; частота курка используется только
+     для бинарного состояния нажат/отпущен и больше не пересчитывает ток. */
+  uint32_t run_lim = imax;
 
   if (drill_state == DRILL_START)
   {
@@ -2760,7 +2764,7 @@ static void drill_update(uint32_t dt_us)
   }
   else
   {
-    /* RUN: линейная карта частоты курка от base до cap. */
+    /* RUN/STALL: предел тока — PA3 (cap); частота курка в ток не переводится. */
     lim = run_lim;
     if (drill_state == DRILL_RUN)
     {
