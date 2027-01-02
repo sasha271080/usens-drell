@@ -368,6 +368,7 @@ uint8_t  mc_motor_stopped(void);           /* инвертор выкл. и об
 uint8_t  mc_drill_enter_allowed(void);     /* DR1: EA1, MT6701 валиден и вал стоит */
 uint8_t  mc_drill_exit_allowed(void);      /* безопасный выход из drill-режима */
 void     mc_enc_src_set(uint8_t src);      /* EA0/EA1: 0=PB5, 1=MT6701 (на стоянке) */
+uint8_t  mc_ea_switch_allowed(uint8_t src);/* EA0→EA1 без опоры на импульсный PB5 */
 uint8_t  mc_drill_settings_allowed(void);  /* EA/DR/DS/DT/w: стоянка, выход/PB4 ВЫКЛ, курок отпущен */
 void     mc_adc_half(void);
 void     mc_adc_full(void);

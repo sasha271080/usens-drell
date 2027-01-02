@@ -1,15 +1,15 @@
-STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (project usens-drell/firmware), 2027-01-01.
+STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (project usens-drell/firmware), 2027-01-02.
 Команда: headless-build.bat -data <ws> -import <...\usens-drell\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка drell1-1.9 синхронна с usens2 drell: DT только для stall-автостопа 350..1000 мс, шаг 50,
-по умолчанию 350; START-защиты (500 мс без прогресса и 1.5 с общий таймаут) не изменялись.
-Cfg_t v2 с миграцией v1 без смены CFG_MAGIC: DT=350, DS=1, EA=0, DR=0 для новых полей; DS после
-reboot всегда 1; EA/DR сохраняются, но запуск/курок/выход не восстанавливаются; DR1 после reboot
-заперт до валидного отпускания курка. EA/DR/DS/DT/w требуют стоянку, PB4 ВЫКЛ, отпущенный курок и
-mc_drill_exit_allowed в DR1; EA0+DR1 отклоняется с cerr=3. В телеметрию добавлен только cerr
-(asm — существующее поле DT); максимум body_bytes 1360 + <=9 Б укладывается в 1440 Б.
+Сборка drell1-1.10 синхронна с usens2 drell: исправлено EA0→EA1 — mc_ea_switch_allowed()
+не использует mc_motor_stopped() для перехода на MT6701, т.к. в EA0 PB5 может показывать
+частоту покоя курка/педали/помеху (лог 2027-01-02 05-04-44: on=0, on_sw=0, ul=1, dr=0,
+eok≈532, renc≈537, cerr=2). Проверяются mc_inverter_on==0, inverter_sw != 1, mc_duty==0,
+PB4 ВЫКЛ, drill_mode==0; mc_enc_src_set(1) сбрасывает счётчики/фильтры и требует нового
+ручного запуска. Для EA1→EA0 остаётся строгий mc_drill_settings_allowed(). Сохранены DT
+350..1000 мс (шаг 50, дефолт 350), Cfg_t v2 с миграцией v1, cerr и START-защиты (500 мс / 1.5 с).
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  96604     792   19384  116780   1c82c usens.elf
+  96736     792   19384  116912   1c8b0 usens.elf
 
-Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2174).
+Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2202).

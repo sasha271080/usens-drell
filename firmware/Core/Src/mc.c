@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.9"
+#define MCU_FW_VERSION "1.10"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -874,14 +874,14 @@ uint8_t mc_drill_exit_allowed(void)
           HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4) == GPIO_PIN_SET) ? 1u : 0u;
 }
 
-/* EA/DR/DS/DT и запись конфигурации меняются только в безопасном состоянии:
-   мотор/инвертор остановлены, физический выход PB4 ВЫКЛ (HIGH), а в drill-
-   режиме дополнительно нужен штатный mc_drill_exit_allowed(). В обычном
-   режиме PB5 не используется как курок, поэтому его частота не проверяется. */
-uint8_t mc_drill_settings_allowed(void)
+/* Электрическая безопасность смены настроек без проверки оборотов:
+   инвертор выключен, нет отложенного ON, ШИМ обнулён, PB4 физически ВЫКЛ,
+   при EA1 курок не нажат, а в drill-режиме открыт штатный выход. */
+static uint8_t mc_settings_base_allowed(void)
 {
-  if (!mc_motor_stopped()) return 0u;
+  if (mc_inverter_on) return 0u;
   if (!drill_mode && inverter_sw == 1u) return 0u;   /* в обычном режиме нет отложенного ON */
+  if (mc_duty != 0u) return 0u;
   if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4) != GPIO_PIN_SET) return 0u;
   /* В EA1 PB5 — вход частоты курка: нажатый курок тоже запрещает менять
      настройки, даже если DR1 сейчас выключен. Невалидный/отсутствующий
@@ -890,6 +890,34 @@ uint8_t mc_drill_settings_allowed(void)
     return 0u;
   if (drill_mode && !mc_drill_exit_allowed()) return 0u;
   return 1u;
+}
+
+/* EA/DR/DS/DT и запись конфигурации меняются только в безопасном состоянии:
+   мотор/инвертор остановлены, физический выход PB4 ВЫКЛ (HIGH), а в drill-
+   режиме дополнительно нужен штатный mc_drill_exit_allowed(). В обычном
+   режиме PB5 не используется как курок, поэтому его частота не проверяется. */
+uint8_t mc_drill_settings_allowed(void)
+{
+  if (!mc_motor_stopped()) return 0u;
+  return mc_settings_base_allowed();
+}
+
+/* Смена источника энкодера. Для EA0→EA1 нельзя опираться на mc_motor_stopped():
+   в EA0 скорость считается по импульсам PB5, а на этом входе может быть частота
+   покоя курка/педали или помеха (в логе 2027-01-02: eok≈532, renc≈537 при on=0).
+   Поэтому для перехода на MT6701 достаточно электрической безопасности:
+   выход выключен, ШИМ 0, PB4 ВЫКЛ, нет drill-режима. После mc_enc_src_set()
+   счётчики/фильтры сбрасываются, и для запуска нужно новое ручное действие. */
+uint8_t mc_ea_switch_allowed(uint8_t src)
+{
+  src = src ? 1u : 0u;
+  if (src == enc_src) return 1u;
+  if (src == 1u && enc_src == 0u)
+  {
+    if (drill_mode) return 0u;
+    return mc_settings_base_allowed();
+  }
+  return mc_drill_settings_allowed();
 }
 
 /* СЫРОЕ задание с PA3, без пола CN. В режиме оборотов пол нужен, в тяге

@@ -1,14 +1,13 @@
 Выдержка из Debug/usens.map (STM32CubeIDE 1.19.0, Debug O0, GNU Tools for STM32 13.3.1).
 Полный map не коммитится (.gitignore: Debug/), ниже — значимые строки памяти и стека.
-Сборка drell1-1.9: DT только для stall-автостопа 350..1000 мс (шаг 50, дефолт 350),
-START-защиты фиксированные; Cfg_t v2 с миграцией v1 без смены CFG_MAGIC; DS после reboot 1;
-EA/DR сохраняются без восстановления запуска/курка/выхода, DR1 после reboot ждёт отпускания;
-безопасный interlock EA/DR/DS/DT/w; в JSON добавлен только cerr, максимум 1360+<=9 Б < 1440 Б.
-Прежние оптимизации (телеметрия, enc_spread_pct, heap-резерв 0, стек 1328 Б) сохранены.
-Сборка синхронна с usens2 drell.
+Сборка drell1-1.10 синхронна с usens2 drell: исправление EA0→EA1 (mc_ea_switch_allowed
+не опирается на скорость PB5 в EA0; проверяются выход/PB4/ШИМ/drill_mode, затем сброс
+счётчиков и ручной запуск). Сохранены DT 350..1000 мс (шаг 50, дефолт 350), Cfg_t v2
+с миграцией v1 без смены CFG_MAGIC, DS после reboot 1, cerr (максимум 1360+<=9 Б < 1440 Б),
+heap-резерв 0, стек 1328 Б.
 
 0x20005000                        _estack = (ORIGIN (RAM) + LENGTH (RAM))
-0x00000000                        _Min_Heap_Size = 0x0
+0x20000000                        _Min_Heap_Size = 0x0
 0x00000400                        _Min_Stack_Size = 0x400
 
                 0x20004ad0                        . = ALIGN (0x4)
@@ -28,10 +27,11 @@ EA/DR сохраняются без восстановления запуска/
 поэтому _Min_Heap_Size=0, а 1328 Б доступны стеку. Линкер резервирует _Min_Stack_Size=0x400
 (1024 Б); дополнительный запас сверх минимума — 0x130 = 304 Б.
 
-.su (static frame) ключевых функций: telemetry 328 Б, enc_spread_pct 80 Б (было 320 Б),
+.su (static frame) ключевых функций: telemetry 328 Б, enc_spread_pct 80 Б,
 mc_task 136 Б, button_task 32 Б, drill_update 136 Б, speed_and_limits 192 Б,
 mc_cfg_save 328 Б, cfg_load 312 Б, mc_cmd_parse 48 Б, mc_drill_settings_allowed 8 Б,
-trigger_update 40 Б, process_block 168 Б, mc_init 32 Б, mc_usb_cmd_poll 144 Б.
+mc_settings_base_allowed 8 Б, mc_ea_switch_allowed 16 Б, trigger_update 40 Б,
+process_block 168 Б, mc_init 32 Б, mc_usb_cmd_poll 144 Б.
 Полный .su — в build-reports/usens-drell-mc.su.
 Это кадры самих функций; вложенные вызовы libc (snprintf) и прерывания в .su не входят.
 

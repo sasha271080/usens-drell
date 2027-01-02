@@ -187,12 +187,11 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
         mc_cmd_err = MC_CMD_ERR_EA_DR;   /* сначала DR0, затем EA0 */
         return;
       }
-      if (!mc_drill_settings_allowed())
+      if (!mc_ea_switch_allowed(src))
       {
         mc_cmd_err = MC_CMD_ERR_UNSAFE;
         return;
       }
-      if (drill_mode) mc_drill_set_mode(0u);
       mc_enc_src_set(src);
     }
     mc_cmd_err = MC_CMD_ERR_NONE;
