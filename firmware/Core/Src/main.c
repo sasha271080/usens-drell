@@ -159,10 +159,21 @@ int main(void)
     /* Запись настроек во Flash — ТОЛЬКО здесь. Раньше команда 'w' вызывала
        стирание страницы прямо из прерывания USB: 20..40 мс с остановом
        конвейера, и всё это время ШИМ держал последнее заполнение. */
-    if (mc_cfg_save_req && !mc_inverter_on)
+    if (mc_cfg_save_req)
     {
-      mc_cfg_save_req = 0;
-      mc_cfg_save();
+      if (mc_drill_settings_allowed())
+      {
+        mc_cfg_save_req = 0;
+        mc_cfg_save();
+        mc_cmd_err = MC_CMD_ERR_NONE;
+      }
+      else
+      {
+        /* Состояние успело измениться между командой и главным циклом —
+           не пишем Flash и явно сообщаем причину. */
+        mc_cfg_save_req = 0;
+        mc_cmd_err = MC_CMD_ERR_UNSAFE;
+      }
     }
 
     /* CF — стереть страницу конфига. Как и запись, только из главного цикла

@@ -1,13 +1,15 @@
-STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (проект firmware), 2027-01-01.
-Команда: headless-build.bat -data <ws> -import <...\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка drell1-1.8: в DR1 PA3 задаёт отдельный верхний предел тока cap в рамках CL
-(отмасштабированное PA3, не cl_from_pot/TL/TQ; отдельный минимум DRILL_I_CAP_MIN_DEF=0);
-PA2 остаётся заданием оборотов. Карта курка линейно от base до cap, полный курок = cap;
-при отпускании токовое задание сразу 0. Рост лимита в RUN сглажен 1 отсчёт/мс, снижение
-применяется сразу; drill_idle_valid при смене PA3 не сбрасывается.
+STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (project usens-drell/firmware), 2027-01-01.
+Команда: headless-build.bat -data <ws> -import <...\usens-drell\firmware> -cleanBuild "usens2 drell/Debug"
+Сборка drell1-1.9 синхронна с usens2 drell: DT только для stall-автостопа 350..1000 мс, шаг 50,
+по умолчанию 350; START-защиты (500 мс без прогресса и 1.5 с общий таймаут) не изменялись.
+Cfg_t v2 с миграцией v1 без смены CFG_MAGIC: DT=350, DS=1, EA=0, DR=0 для новых полей; DS после
+reboot всегда 1; EA/DR сохраняются, но запуск/курок/выход не восстанавливаются; DR1 после reboot
+заперт до валидного отпускания курка. EA/DR/DS/DT/w требуют стоянку, PB4 ВЫКЛ, отпущенный курок и
+mc_drill_exit_allowed в DR1; EA0+DR1 отклоняется с cerr=3. В телеметрию добавлен только cerr
+(asm — существующее поле DT); максимум body_bytes 1360 + <=9 Б укладывается в 1440 Б.
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  95140     792   19384  115316   1c274 usens.elf
+  96604     792   19384  116780   1c82c usens.elf
 
-Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2061).
+Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2174).

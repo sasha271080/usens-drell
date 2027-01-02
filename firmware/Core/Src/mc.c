@@ -32,7 +32,7 @@
 
 /* Версия прошивки MCU для телеметрии (mfw): семейство + номер сборки.
    При каждом изменении прошивки увеличивать MCU_FW_VERSION. */
-#define MCU_FW_VERSION "1.8"
+#define MCU_FW_VERSION "1.9"
 #define MCU_FW "drell1-" MCU_FW_VERSION
 
 extern ADC_HandleTypeDef hadc1;
@@ -685,6 +685,7 @@ volatile uint32_t ramp_step_down = 30;
 
 volatile uint8_t  mc_cfg_save_req = 0;
 volatile uint8_t  mc_cfg_reset_req = 0;   /* CF — стереть конфиг и перезагрузиться */
+volatile uint8_t  mc_cmd_err = 0u;        /* последний отказ настройки EA/DR/DS/DT/w */
 volatile uint32_t last_cmd_ms = 0;        /* признак живой связи с ПК */
 
 /* --- Режим разомкнутого контура (отладка) ------------------------------
@@ -733,6 +734,9 @@ static uint32_t drill_stall_us       = 0u;
 static uint32_t drill_debounce_us    = 0u;
 static uint32_t drill_off_us         = 0u;
 static uint32_t drill_confirm_us     = 0u;
+static uint8_t  drill_boot_lock      = 0u;   /* после reboot DR1: ждём валидного отпускания курка */
+static uint8_t  cfg_boot_enc_src     = 0u;
+static uint8_t  cfg_boot_drill_mode  = 0u;
 static uint8_t  drill_run_handoff   = 0u;   /* 1 — окно разгона сразу после START→RUN */
 static uint32_t drill_idle_us        = 0u;
 static uint32_t drill_rpm_pause_us   = 0u;
@@ -816,6 +820,7 @@ static void drill_reset_internal(void)
   drill_idle_rpm = 0u;
   drill_state_ms = 0u;
   drill_stall_ms = 0u;
+  drill_boot_lock = 0u;
   trig_reset_atomic();
 }
 
@@ -867,6 +872,24 @@ uint8_t mc_drill_exit_allowed(void)
           drill_trig_valid &&
           drill_freq_hz <= DRILL_F_OFF_HZ &&
           HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4) == GPIO_PIN_SET) ? 1u : 0u;
+}
+
+/* EA/DR/DS/DT и запись конфигурации меняются только в безопасном состоянии:
+   мотор/инвертор остановлены, физический выход PB4 ВЫКЛ (HIGH), а в drill-
+   режиме дополнительно нужен штатный mc_drill_exit_allowed(). В обычном
+   режиме PB5 не используется как курок, поэтому его частота не проверяется. */
+uint8_t mc_drill_settings_allowed(void)
+{
+  if (!mc_motor_stopped()) return 0u;
+  if (!drill_mode && inverter_sw == 1u) return 0u;   /* в обычном режиме нет отложенного ON */
+  if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4) != GPIO_PIN_SET) return 0u;
+  /* В EA1 PB5 — вход частоты курка: нажатый курок тоже запрещает менять
+     настройки, даже если DR1 сейчас выключен. Невалидный/отсутствующий
+     сигнал не блокирует смену EA1→EA0 (иначе нельзя было бы уйти с датчика). */
+  if (enc_src == 1u && drill_trig_valid && drill_freq_hz > DRILL_F_OFF_HZ)
+    return 0u;
+  if (drill_mode && !mc_drill_exit_allowed()) return 0u;
+  return 1u;
 }
 
 /* СЫРОЕ задание с PA3, без пола CN. В режиме оборотов пол нужен, в тяге
@@ -934,8 +957,31 @@ static int16_t diff[ADC_HALF_SETS];
  *  только поднимает флаг; запись идёт в главном цикле и ТОЛЬКО когда
  *  двигатель остановлен.
  * ========================================================================== */
-#define CFG_MAGIC      0x4D4F5438u     /* "MOT8" — облегчённая SP0 (энкодер); старые настройки сбрасываются */
+#define CFG_MAGIC      0x4D4F5438u     /* "MOT8" — облегчённая SP0 (энкодер); старый magic не меняем */
 #define CFG_FLASH_ADDR 0x0801FC00u     /* последняя страница 1 КБ F103C8 */
+#define CFG_VERSION    2u              /* v2: DT, DS, EA, DR; v1 мигрирует без стирания */
+
+/* Старый формат v1 — только для чтения и миграции. Поля и порядок должны
+   в точности совпадать с прежней Cfg_t, включая старый crc в конце. */
+typedef struct
+{
+  uint32_t magic;
+  int32_t  kp, ki, kd;
+  int32_t  cikp, ciki;
+  uint8_t  prot_mode, pid_auto, pid_ripple, torque_limit;
+  uint8_t  thermal_en, max_en, rsv1, rsv2;
+  uint32_t climit, pause_ms, ss_step, ramp_up, ramp_down;
+  int32_t  z_rpm[ZONES_N], z_kp[ZONES_N], z_ki[ZONES_N], z_kd[ZONES_N];
+  uint32_t cl_min_abs;
+  uint8_t  tq_mode;
+  uint32_t tq_cap, tq_band, tq_dz, tq_rate, tq_imax, tq_floor, tq_hold;
+  uint32_t bt;
+  uint32_t rlo, rhi;
+  uint32_t nc_en, nc_thr, nc_mul;
+  uint32_t sl, fr, fd;
+  uint32_t hw_en;
+  uint32_t crc;
+} Cfg_v1_t;
 
 typedef struct
 {
@@ -954,10 +1000,17 @@ typedef struct
   uint32_t nc_en, nc_thr, nc_mul;
   uint32_t sl, fr, fd;
   uint32_t hw_en;
+  /* v2: хвост строго 4-байтного выравнивания, новые поля только здесь */
+  uint32_t cfg_ver;
+  uint16_t drill_auto_stop_ms;
+  uint8_t  drill_autostop_en;  /* сохраняется только 1; DS0 временно в RAM */
+  uint8_t  enc_src_saved;      /* EA: 0=PB5, 1=MT6701 */
+  uint8_t  drill_mode_saved;   /* DR: 0/1 */
+  uint8_t  cfg_pad[3];
   uint32_t crc;
 } Cfg_t;
 
-static uint32_t cfg_crc_n(const Cfg_t *c, uint32_t len)
+static uint32_t cfg_crc_n(const void *c, uint32_t len)
 {
   const uint8_t *p = (const uint8_t *)c;
   uint32_t crc = 0xA5A5A5A5u;
@@ -1014,6 +1067,20 @@ void mc_cfg_save(void)
   cfg.hw_en = hw_enable;
   cfg.rsv1  = enc_prot_enable ? 0u : 1u;   /* защита энкодера: 0=вкл, 1=выкл (совместимо со старым конфигом) */
   cfg.rsv2  = (uint8_t)duty_lim_pct;   /* предел скважности, % */
+  /* v2. DS0 — только временное состояние в RAM: после reboot всегда DS1.
+     DR1 сохраняем лишь вместе с EA1 (иначе конфликт PB5), но запуск/курок
+     после reboot не восстанавливаются — drill_boot_lock ждёт отпускания. */
+  cfg.cfg_ver = CFG_VERSION;
+  {
+    uint16_t dt = drill_auto_stop_ms;
+    if (dt < DRILL_AUTOSTOP_MS_MIN || dt > DRILL_AUTOSTOP_MS_MAX ||
+        ((dt - DRILL_AUTOSTOP_MS_MIN) % DRILL_AUTOSTOP_MS_STEP) != 0u)
+      dt = DRILL_AUTOSTOP_MS_DEF;
+    cfg.drill_auto_stop_ms = dt;
+  }
+  cfg.drill_autostop_en = 1u;
+  cfg.enc_src_saved = (enc_src == 1u) ? 1u : 0u;
+  cfg.drill_mode_saved = (enc_src == 1u && drill_mode) ? 1u : 0u;
   cfg.crc = cfg_crc(&cfg);
 
   FLASH_EraseInitTypeDef f = {0};
@@ -1034,10 +1101,34 @@ void mc_cfg_save(void)
 
 static void cfg_load(void)
 {
-  const Cfg_t *c = (const Cfg_t *)CFG_FLASH_ADDR;
+  const Cfg_t *flash = (const Cfg_t *)CFG_FLASH_ADDR;
+  const Cfg_t *c = flash;
+  Cfg_t migrated_cfg;
+  uint8_t migrated = 0u;
 
-  if (c->magic != CFG_MAGIC) return;
-  if (c->crc != cfg_crc(c)) return;         /* битая запись — игнор */
+  if (flash->magic != CFG_MAGIC) return;
+  if (cfg_crc_n(flash, (uint32_t)sizeof(Cfg_t)) == flash->crc &&
+      flash->cfg_ver == CFG_VERSION)
+  {
+    c = flash;
+  }
+  else
+  {
+    /* Старая запись v1 (CFG_MAGIC тот же): проверяем её CRC по прежнему
+       размеру. Не стираем и не меняем magic — переносим поля и сохраняем v2. */
+    const Cfg_v1_t *o = (const Cfg_v1_t *)CFG_FLASH_ADDR;
+    if (o->crc != cfg_crc_n(o, (uint32_t)sizeof(Cfg_v1_t))) return;
+    memset(&migrated_cfg, 0, sizeof(migrated_cfg));
+    memcpy(&migrated_cfg, o, sizeof(Cfg_v1_t) - 4u);
+    migrated_cfg.cfg_ver = CFG_VERSION;
+    migrated_cfg.drill_auto_stop_ms = DRILL_AUTOSTOP_MS_DEF;
+    migrated_cfg.drill_autostop_en = 1u;
+    migrated_cfg.enc_src_saved = 0u;
+    migrated_cfg.drill_mode_saved = 0u;
+    migrated_cfg.crc = cfg_crc(&migrated_cfg);
+    c = &migrated_cfg;
+    migrated = 1u;
+  }
 
   /* Каждое поле проверяется диапазоном: повреждённая ячейка не сможет
      задать невозможный порог тока или нулевой коэффициент */
@@ -1111,6 +1202,26 @@ static void cfg_load(void)
   /* Предел скважности лежит в старом байте резерва.
      0 = не ограничено, больше 90 не бывает. */
   if (c->rsv2 <= 90u) duty_lim_pct = (uint8_t)c->rsv2;
+
+  /* v2: DS после reboot всегда 1; DT только 350..1000 с шагом 50;
+     EA/DR проверяем по диапазону и запрещаем конфликт EA0+DR1. Сами
+     запуск/курок не восстанавливаем — только конфигурацию режима. */
+  drill_autostop_en = 1u;
+  {
+    uint16_t dt = c->drill_auto_stop_ms;
+    if (dt >= DRILL_AUTOSTOP_MS_MIN && dt <= DRILL_AUTOSTOP_MS_MAX &&
+        ((dt - DRILL_AUTOSTOP_MS_MIN) % DRILL_AUTOSTOP_MS_STEP) == 0u)
+      drill_auto_stop_ms = dt;
+    else
+      drill_auto_stop_ms = DRILL_AUTOSTOP_MS_DEF;
+  }
+  {
+    uint8_t es = (c->enc_src_saved <= 1u) ? c->enc_src_saved : 0u;
+    uint8_t dr = (c->drill_mode_saved == 1u && es == 1u) ? 1u : 0u;
+    cfg_boot_enc_src = es;
+    cfg_boot_drill_mode = dr;
+  }
+  if (migrated) mc_cfg_save();   /* записать новую версию, старые поля сохранены */
 }
 
 /* Полный сброс настроек к заводским: стираем страницу конфигурации.
@@ -1136,6 +1247,8 @@ void mc_cfg_reset(void)
   current_limit_set = CURRENT_LIMIT;
   duty_lim_pct = 0;                /* предел скважности снимается */
   enc_prot_enable = 1u;            /* защита энкодера включена */
+  drill_auto_stop_ms = DRILL_AUTOSTOP_MS_DEF;
+  drill_autostop_en = 1u;
 }
 
 /* ==========================================================================
@@ -2234,6 +2347,21 @@ static void drill_update(uint32_t dt_us)
     drill_request = 0u;
     drill_i_limit = 0u;
     return;
+  }
+  if (drill_boot_lock)
+  {
+    /* После reboot с сохранённым DR1 старый/удерживаемый сигнал PB5 не
+       должен запускать мотор: ждём первый валидный отпущенный курок. */
+    if (drill_trig_valid && drill_freq_hz <= DRILL_F_OFF_HZ)
+      drill_boot_lock = 0u;
+    else
+    {
+      drill_state = DRILL_OFF;
+      drill_request = 0u;
+      drill_i_limit = 0u;
+      drill_debounce_us = 0u;
+      return;
+    }
   }
   if (!enc_src)
   {
@@ -3473,13 +3601,13 @@ static void telemetry(void)
     {
       int n = snprintf(sbuf[jsel] + len, sizeof(sbuf[0]) - (size_t)len,
         ",\"dr\":%u,\"dst\":%u,\"ftg\":%u,\"ftv\":%u,\"fper\":%u,\"ftage\":%lu,"
-        "\"ipl\":%u,\"iid\":%u,\"stm\":%u,\"ase\":%u,\"asm\":%u,\"srs\":%u,\"dfl\":%u}\r\n",
+        "\"ipl\":%u,\"iid\":%u,\"stm\":%u,\"ase\":%u,\"asm\":%u,\"srs\":%u,\"dfl\":%u,\"cerr\":%u}\r\n",
         (unsigned)drill_mode, (unsigned)drill_state, (unsigned)drill_freq_hz,
         (unsigned)drill_trig_valid, (unsigned)trig_period_us, trig_age_ms,
         (unsigned)drill_i_limit, (unsigned)drill_i_idle_est,
         (unsigned)drill_stall_ms, (unsigned)drill_autostop_en,
         (unsigned)drill_auto_stop_ms, (unsigned)drill_stop_reason,
-        drill_flags);
+        drill_flags, (unsigned)mc_cmd_err);
       if (n < 0 || len + n >= (int)sizeof(sbuf[0]))
       {
         telem_fmt_over++;
@@ -4292,6 +4420,15 @@ void mc_init(void)
   mc_trip = TRIP_NONE;
   mc_armed = 0;          /* после подачи питания выход заперт до UL1 */
   control_reset(4);
+
+  /* Восстановить только конфигурацию EA/DR; запуск, курок и выход — нет.
+     DR1 после reboot дополнительно заперт до первого валидного отпускания. */
+  if (cfg_boot_enc_src != enc_src) mc_enc_src_set(cfg_boot_enc_src);
+  if (cfg_boot_drill_mode && enc_src == 1u)
+  {
+    mc_drill_set_mode(1u);
+    drill_boot_lock = 1u;
+  }
 
   ramp_last_us  = mc_us();
   telem_last_us = mc_us();

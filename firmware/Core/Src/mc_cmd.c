@@ -170,70 +170,125 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* EA1/EA0 — источник обратной связи по скорости:
        EA0 (по умолчанию) — импульсный энкодер PB5/EXTI5 (60 имп/об);
        EA1 — абсолютный магнитный MT6701 через AMC1311 (PB0/PB1, ADC1_IN8/9).
-     Переключать только на остановленном инверторе (как UZ/US в старом usens). */
-  if (match(buf, len, "EA", 2) && len >= 3)
+     Менять только при безопасной стоянке (см. mc_drill_settings_allowed).
+     Конфликтную пару EA0+DR1 не переключаем автоматически — отклоняем. */
+  if (match(buf, len, "EA", 2))
   {
+    if (len != 3 || (buf[2] != '0' && buf[2] != '1'))
+    {
+      mc_cmd_err = MC_CMD_ERR_RANGE;
+      return;
+    }
     uint8_t src = (buf[2] == '1') ? 1u : 0u;
     if (src != enc_src)
     {
-      if (src == 1u)
+      if (src == 0u && drill_mode)
       {
-        /* В EA0 на PB5 уже может идти частота покоя курка (~500 Гц): его
-           «обороты» — не вращение вала. Менять источник обратной связи
-           безопасно при выключенном инверторе; DR1 ждёт полное окно MT6701
-           и отдельно проверяет останов вала. */
-        if (mc_inverter_on) return;
+        mc_cmd_err = MC_CMD_ERR_EA_DR;   /* сначала DR0, затем EA0 */
+        return;
       }
-      else
+      if (!mc_drill_settings_allowed())
       {
-        if (!mc_motor_stopped()) return;
-        if (drill_mode)
-        {
-          if (!mc_drill_exit_allowed()) return;
-          mc_drill_set_mode(0u);
-        }
+        mc_cmd_err = MC_CMD_ERR_UNSAFE;
+        return;
       }
+      if (drill_mode) mc_drill_set_mode(0u);
       mc_enc_src_set(src);
     }
+    mc_cmd_err = MC_CMD_ERR_NONE;
     return;
   }
 
   /* DR1/DR0 — режим курка (PB5 = частота, MT6701 = обороты).
-     Включать только на остановленном вале и только при EA1. Выход — через
-     общий interlock: состояние OFF, курок отпущен, PB4 ВЫКЛ, вал стоит. */
-  if (match(buf, len, "DR", 2) && len == 3 && (buf[2] == '0' || buf[2] == '1'))
+     DR1 требует EA1, валидный и отпущенный курок, стоянку и PB4 ВЫКЛ.
+     Выход — через mc_drill_settings_allowed -> mc_drill_exit_allowed. */
+  if (match(buf, len, "DR", 2))
   {
+    if (len != 3 || (buf[2] != '0' && buf[2] != '1'))
+    {
+      mc_cmd_err = MC_CMD_ERR_RANGE;
+      return;
+    }
     if (buf[2] == '1')
     {
       /* Повторная DR1 при уже включённом режиме — no-op: не сбрасывает
          состояние и защёлку AUTOSTOP. Для повторного входа нужен штатный выход. */
-      if (drill_mode) return;
-      if (mc_drill_enter_allowed())
+      if (drill_mode)
       {
-        ol_mode = 0; ol_duty = 0;
-        tq_mode = 0;
-        mc_drill_set_mode(1u);
+        mc_cmd_err = (enc_src == 1u) ? MC_CMD_ERR_NONE : MC_CMD_ERR_EA_DR;
+        return;
       }
+      if (enc_src != 1u)
+      {
+        mc_cmd_err = MC_CMD_ERR_EA_DR;   /* PB5 не может быть и энкодером, и курком */
+        return;
+      }
+      if (!mc_drill_settings_allowed() || !mc_drill_enter_allowed() ||
+          !drill_trig_valid || drill_freq_hz > DRILL_F_OFF_HZ)
+      {
+        mc_cmd_err = MC_CMD_ERR_UNSAFE;
+        return;
+      }
+      ol_mode = 0; ol_duty = 0;
+      tq_mode = 0;
+      mc_drill_set_mode(1u);
+      mc_cmd_err = MC_CMD_ERR_NONE;
     }
-    else if (drill_mode && mc_drill_exit_allowed())
+    else
     {
+      if (!drill_mode)
+      {
+        mc_cmd_err = MC_CMD_ERR_NONE;
+        return;
+      }
+      if (!mc_drill_settings_allowed())
+      {
+        mc_cmd_err = MC_CMD_ERR_UNSAFE;
+        return;
+      }
       mc_drill_set_mode(0u);
+      mc_cmd_err = MC_CMD_ERR_NONE;
     }
     return;
   }
 
-  /* DS1/DS0 — разрешение автостопа заклинивания (только на стоянке). */
-  if (match(buf, len, "DS", 2) && len == 3 && (buf[2] == '0' || buf[2] == '1'))
+  /* DS1/DS0 — разрешение автостопа заклинивания. DS0 временный: в RAM,
+     только в безопасном состоянии; в Cfg_t всегда пишется DS1, после reboot — DS1. */
+  if (match(buf, len, "DS", 2))
   {
-    if (!mc_inverter_on) drill_autostop_en = (buf[2] == '1') ? 1u : 0u;
+    if (len != 3 || (buf[2] != '0' && buf[2] != '1'))
+    {
+      mc_cmd_err = MC_CMD_ERR_RANGE;
+      return;
+    }
+    if (!mc_drill_settings_allowed())
+    {
+      mc_cmd_err = MC_CMD_ERR_UNSAFE;
+      return;
+    }
+    drill_autostop_en = (buf[2] == '1') ? 1u : 0u;
+    mc_cmd_err = MC_CMD_ERR_NONE;
     return;
   }
 
-  /* DT<мс> — выдержка подтверждения заклинивания, 100..5000 мс. */
-  if (match(buf, len, "DT", 2) && parse_u32_full(buf, len, 2, &v))
+  /* DT<мс> — выдержка подтверждения заклинивания: 350..1000 мс, шаг 50.
+     Меняется только на безопасной стоянке; START-таймеры остаются фиксированными. */
+  if (match(buf, len, "DT", 2))
   {
-    if (!mc_inverter_on && v >= 100 && v <= 5000)
-      drill_auto_stop_ms = (uint16_t)v;
+    if (!parse_u32_full(buf, len, 2, &v) ||
+        v < (int32_t)DRILL_AUTOSTOP_MS_MIN || v > (int32_t)DRILL_AUTOSTOP_MS_MAX ||
+        ((v - (int32_t)DRILL_AUTOSTOP_MS_MIN) % (int32_t)DRILL_AUTOSTOP_MS_STEP) != 0)
+    {
+      mc_cmd_err = MC_CMD_ERR_RANGE;
+      return;
+    }
+    if (!mc_drill_settings_allowed())
+    {
+      mc_cmd_err = MC_CMD_ERR_UNSAFE;
+      return;
+    }
+    drill_auto_stop_ms = (uint16_t)v;
+    mc_cmd_err = MC_CMD_ERR_NONE;
     return;
   }
 
@@ -510,7 +565,10 @@ case 'P': if (v >= 0 && v <= MC_PID_MAX) zone_kp[n] = v; break;
       case 'm': pid_auto = 0; break;
       case 'r': pid_ripple = 1; break;
       case 's': pid_ripple = 0; break;
-      case 'w': mc_cfg_save_req = 1; break;     /* НЕ пишем Flash из ISR */
+      case 'w':
+        if (mc_drill_settings_allowed()) { mc_cfg_save_req = 1; mc_cmd_err = MC_CMD_ERR_NONE; }
+        else                              { mc_cmd_err = MC_CMD_ERR_UNSAFE; }
+        break;                                   /* НЕ пишем Flash из ISR */
       default: break;
     }
   }

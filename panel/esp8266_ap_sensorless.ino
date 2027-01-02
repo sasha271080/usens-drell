@@ -1,5 +1,6 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.115    2027-01-01      2.115: возраст PB5 в обычном кадре переименован в ftage (не путать с массивом быстрого следа fta); aux_fast только при отсутствии rpm; CSV-колонка fta сохранена
+   ВЕРСИЯ ПАНЕЛИ 2.116    2027-01-01      2.116: режим дрели — тумблеры EA/DR/DS, поле DT 350..1000 шаг 50, подтверждение по телеметрии, ошибки cerr, 168 колонок CSV (dfl,cerr)
+   2.115 2027-01-01              2.115: возраст PB5 в обычном кадре переименован в ftage (не путать с массивом быстрого следа fta); aux_fast только при отсутствии rpm; CSV-колонка fta сохранена
    2.114 2027-01-01              2.114: режим курка — команды DR/DS/DT/DF/DP в белом списке, 167 колонок CSV (dr,dst,ftg,ftv,fper,fta,ipl,iid,stm,ase,asm,srs,dfl), исправлены заглушки событийных строк csvEvt (33)
    2.112 2026-12-27             2.112: колонки dsu/dsd — пиковые скорости нарастания/спада duty за кадр (ед. ШИМ на блок АЦП)
    2.106 2026-12-24             2.106: ревью docs/15 — колонка ef (режим EF энкодера, 151 колонка), ER в белом списке (дамп ресинка не в lastFrame); 151 колонка
@@ -168,7 +169,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.112-sens"
+#define FW_VERSION      "2.116-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -207,8 +208,8 @@ static const char AP_SSID[] = "MotorCtrl";static const char AP_PASS[] = "";   /*
        Заполнено = AP+STA, панель доступна и по 192.168.4.1, и по IP роутера.
        ВПИШИТЕ ПАРОЛЬ ниже: без него модуль поднимется точкой доступа, но к
        роутеру не подключится, и в панели будет «STA нет связи». --- */
-static const char STA_SSID[] = "";   /* имя домашней сети */
-static const char STA_PASS[] = "";
+static const char STA_SSID[] = "";   /* имя домашней сети — вписывать локально, не коммитить */
+static const char STA_PASS[] = "";   /* пароль — вписывать локально, не коммитить */
 
 /* --- IP в домашней сети. "0" = DHCP (адрес выдаёт роутер; смотреть в
        /api/info по точке доступа и по mDNS motor.local). Для статического
@@ -644,6 +645,32 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <li><b>eper/eage</b> — последний принятый период и возраст последнего фронта (мкс): растёт при обрыве/остановке.</li>
         <li><b>emed</b> — на низких оборотах (<333 об/мин) работает медиана трёх периодов.</li>
         <li><b>TRIP_ENC</b> — защита: «обрыв» (были фронты, потом пропали) или «залипание» (ШИМ высокий, обороты стоят).</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Режим дрели</h2>
+      <div class="row"><span>EA · источник энкодера</span><b id="drEa">—</b></div>
+      <div class="row"><span>DR · режим курка на PB5</span><b id="drDr">—</b></div>
+      <div class="row"><span>DS · автостоп</span><b id="drDs">—</b></div>
+      <div class="row"><span>DT · задержка автостопа</span><b id="drDt">—</b></div>
+      <div class="row"><span>состояние курка</span><b id="drState">—</b></div>
+      <div style="margin-top:8px">
+        <div class="tgl">EA — энкодер MT6701 <span class="cmd">EA1 / EA0</span><label class="sw"><input type="checkbox" id="ea"><span></span></label></div>
+        <div class="tgl">DR — режим курка PB5 <span class="cmd">DR1 / DR0</span><label class="sw"><input type="checkbox" id="dr"><span></span></label></div>
+        <div class="tgl">DS — автостоп <span class="cmd">DS1 / DS0</span><label class="sw"><input type="checkbox" id="ds"><span></span></label></div>
+      </div>
+      <div class="form" style="grid-template-columns:1fr auto;margin-top:8px;align-items:end">
+        <label class="f">DT, мс (350–1000, шаг 50)<input type="number" id="dt" min="350" max="1000" step="50" placeholder="350"></label>
+        <button class="pri" id="dtGo">Задать DT</button>
+      </div>
+      <p id="drillMsg" class="hint">—</p>
+      <ul class="legend">
+        <li><b>EA</b> — источник энкодера: PB5 (EA0) или MT6701 (EA1).</li>
+        <li><b>DR</b> — режим курка на PB5 (DR1); совместим только с EA1/MT6701.</li>
+        <li><b>DS</b> — автостоп заклинивания; DS0 временный и не сохраняется, после reboot снова DS1.</li>
+        <li><b>DT</b> — задержка автостопа, мс: 350..1000 с шагом 50, по умолчанию 350.</li>
+        <li><b>Безопасность</b> — EA/DR/DS/DT и сохранение (w) меняются только при остановленном моторе, PB4 ВЫКЛ и отпущенном курке. EA=PB5 и DR=1 несовместимы: сначала выберите MT6701.</li>
       </ul>
     </div>
 
@@ -1131,7 +1158,7 @@ document.addEventListener('click',function(e){
   if(b){
     if(b.dataset.cmd==='w'){
       if(st && st.on){ alert('Мотор работает (on=1): прошивка проигнорирует запись в Flash. Сначала остановите двигатель.'); return; }
-      if(!confirm('Записать настройки в Flash STM32?')) return;
+      if(!confirm('Записать настройки в Flash STM32?\n\nНужно: мотор остановлен, PB4 ВЫКЛ, курок отпущен. DS0 не сохраняется — после reboot будет DS1.')) return;
     }
     if(b.dataset.cmd==='WE0' && !confirm('Мост Wi-Fi выключится до перезагрузки STM32 — панель перестанет получать данные. Продолжить?')) return;
     cmd(b.dataset.cmd); return;
@@ -1258,7 +1285,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat([(j.aang!==undefined?j.aang:''),(j.arpm!==undefined?j.arpm:''),(j.arev!==undefined?j.arev:''),(j.aok!==undefined?j.aok:''),(j.araw!==undefined?j.araw:''),(j.aage!==undefined?j.aage:''),(j.amov!==undefined?j.amov:''),(j.amin!==undefined?j.amin:''),(j.amax!==undefined?j.amax:''),(j.esrc!==undefined?j.esrc:''),(j.stk!==undefined?j.stk:''),(j.pblk!==undefined?j.pblk:''),(j.agl!==undefined?j.agl:''),(j.ars!==undefined?j.ars:''),(j.arc!==undefined?j.arc:''),(j.amd!==undefined?j.amd:''),(j.anr!==undefined?j.anr:''),(j.ef!==undefined?j.ef:''),(j.dsu!==undefined?j.dsu:''),(j.dsd!==undefined?j.dsd:''),(j.dr!==undefined?j.dr:''),(j.dst!==undefined?j.dst:''),(j.ftg!==undefined?j.ftg:''),(j.ftv!==undefined?j.ftv:''),(j.fper!==undefined?j.fper:''),(j.ftage!==undefined?j.ftage:''),(j.ipl!==undefined?j.ipl:''),(j.iid!==undefined?j.iid:''),(j.stm!==undefined?j.stm:''),(j.ase!==undefined?j.ase:''),(j.asm!==undefined?j.asm:''),(j.srs!==undefined?j.srs:''),(j.dfl!==undefined?j.dfl:''),'']).join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs,bodyFirst,bodyLast,bodyBytes,contentLen)).concat([(j.aang!==undefined?j.aang:''),(j.arpm!==undefined?j.arpm:''),(j.arev!==undefined?j.arev:''),(j.aok!==undefined?j.aok:''),(j.araw!==undefined?j.araw:''),(j.aage!==undefined?j.aage:''),(j.amov!==undefined?j.amov:''),(j.amin!==undefined?j.amin:''),(j.amax!==undefined?j.amax:''),(j.esrc!==undefined?j.esrc:''),(j.stk!==undefined?j.stk:''),(j.pblk!==undefined?j.pblk:''),(j.agl!==undefined?j.agl:''),(j.ars!==undefined?j.ars:''),(j.arc!==undefined?j.arc:''),(j.amd!==undefined?j.amd:''),(j.anr!==undefined?j.anr:''),(j.ef!==undefined?j.ef:''),(j.dsu!==undefined?j.dsu:''),(j.dsd!==undefined?j.dsd:''),(j.dr!==undefined?j.dr:''),(j.dst!==undefined?j.dst:''),(j.ftg!==undefined?j.ftg:''),(j.ftv!==undefined?j.ftv:''),(j.fper!==undefined?j.fper:''),(j.ftage!==undefined?j.ftage:''),(j.ipl!==undefined?j.ipl:''),(j.iid!==undefined?j.iid:''),(j.stm!==undefined?j.stm:''),(j.ase!==undefined?j.ase:''),(j.asm!==undefined?j.asm:''),(j.srs!==undefined?j.srs:''),(j.dfl!==undefined?j.dfl:''),(j.cerr!==undefined?j.cerr:''),'']).join(',')+'\n');
     }
     else csvOverflow();
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
@@ -1302,6 +1329,120 @@ function setVal(id,v){
   el.value=v;
 }
 function setChk(id,v){ var el=$(id); if(el && document.activeElement!==el) el.checked=!!v; }
+
+/* --- Режим дрели: EA/DR/DS/DT и подтверждение настроек прошивкой --------
+   Команды уходят только из разрешённых контролов. После отправки панель
+   ждёт подтверждения в телеметрии (esrc/dr/ase/asm) и показывает cerr
+   либо понятную причину локального отказа. */
+var drillPending=false;
+function drillErrText(code){
+  switch(+code){
+    case 1: return 'некорректное значение или шаг (DT: 350..1000 с шагом 50)';
+    case 2: return 'запрещено: мотор должен быть остановлен, выход/PB4 ВЫКЛ, курок отпущен';
+    case 3: return 'EA=PB5 несовместим с DR1: сначала выберите MT6701 (EA1)';
+    default: return '';
+  }
+}
+function drillMsg(text, warn){
+  window.drillLocalText=text||'';
+  window.drillLocalWarn=!!warn;
+  window.drillMsgT=Date.now();
+  drillShowMsg();
+}
+function drillShowMsg(){
+  var el=$('drillMsg'); if(!el) return;
+  var local=(window.drillLocalText && Date.now()-(window.drillMsgT||0)<7000)?window.drillLocalText:'';
+  var err=st?drillErrText(st.cerr):'';
+  if(local){ el.textContent=local; el.style.color=window.drillLocalWarn?'var(--bad)':'var(--acc)'; }
+  else if(err){ el.textContent='Отказ прошивки: '+err; el.style.color='var(--bad)'; }
+  else { el.textContent='Состояние подтверждается телеметрией'; el.style.color='var(--dim)'; }
+}
+function drillSetEnabled(on){
+  var ids=['ea','dr','ds','dt','dtGo'];
+  for(var i=0;i<ids.length;i++){ var el=$(ids[i]); if(el) el.disabled=!on; }
+}
+function drillRefreshControls(){
+  if(!st) return;
+  $('ea').checked=!!(st.esrc===1);
+  $('dr').checked=!!(st.dr===1);
+  $('ds').checked=!!(st.ase===1);
+  if(st.asm!==undefined) setVal('dt',st.asm);
+}
+function drillRender(j){
+  if($('drEa')) setTxt('drEa',(j.esrc===1)?'MT6701 (EA1)':'PB5 (EA0)',(j.esrc===1)?'v-ok':'');
+  if($('drDr')) setTxt('drDr',j.dr?'включён (DR1)':'выкл (DR0)',j.dr?'v-warn':'');
+  if($('drDs')) setTxt('drDs',j.ase?'включён (DS1)':'ВРЕМЕННО ОТКЛ. (DS0)',j.ase?'v-ok':'v-warn');
+  if($('drDt')) setTxt('drDt',(j.asm!==undefined?j.asm:'—')+' мс');
+  if($('drState')) setTxt('drState',j.dr?(DST[j.dst]||('код '+j.dst)):'выключен',j.dr?'':'');
+  if(!drillPending){
+    drillRefreshControls();
+    drillSetEnabled(true);
+  }
+  drillShowMsg();
+}
+async function drillSend(c,key,want,okText){
+  if(drillPending) return;
+  if(!st){ drillMsg('Нет телеметрии — состояние прошивки не подтверждено',true); drillRefreshControls(); return; }
+  drillPending=true;
+  drillSetEnabled(false);
+  var ok=await cmd(c);
+  if(!ok){
+    drillPending=false; drillSetEnabled(true); drillRefreshControls();
+    drillMsg('Нет связи с панелью/STM32 — команда не подтверждена',true);
+    return;
+  }
+  var t0=Date.now();
+  while(Date.now()-t0<1800){
+    await new Promise(function(r){ setTimeout(r,120); });
+    if(st && st[key]===want){
+      drillPending=false; drillSetEnabled(true); drillRefreshControls();
+      drillMsg(okText||('Подтверждено прошивкой: '+c),false);
+      return;
+    }
+  }
+  var code=st?st.cerr:0;
+  drillPending=false; drillSetEnabled(true); drillRefreshControls();
+  if(code) drillMsg('Отказ прошивки: '+drillErrText(code),true);
+  else drillMsg('Не принято прошивкой: проверьте стоянку, PB4 ВЫКЛ и отпущенный курок',true);
+}
+if($('ea')) $('ea').addEventListener('change',function(){
+  var want=this.checked?1:0;
+  if(want===0 && st && st.dr===1){
+    this.checked=true;
+    drillMsg('EA=PB5 несовместим с DR1: сначала выключите DR0 или оставьте MT6701',true);
+    return;
+  }
+  if(st && st.esrc===want){ this.checked=(want===1); return; }
+  drillSend('EA'+want,'esrc',want,want?'Подтверждено: EA1, энкодер MT6701':'Подтверждено: EA0, энкодер PB5');
+});
+if($('dr')) $('dr').addEventListener('change',function(){
+  var want=this.checked?1:0;
+  if(want===1 && st && st.esrc!==1){
+    this.checked=false;
+    drillMsg('DR1 недоступен: EA=PB5. Сначала выберите MT6701 (EA1)',true);
+    return;
+  }
+  if(st && st.dr===want){ this.checked=(want===1); return; }
+  drillSend('DR'+want,'dr',want,want?'Подтверждено: DR1 (режим курка PB5)':'Подтверждено: DR0');
+});
+if($('ds')) $('ds').addEventListener('change',function(){
+  var want=this.checked?1:0;
+  if(want===0){
+    if(!confirm('Временно отключить автостоп DS0? Это отключает защиту заклинивания до перезагрузки; в Flash DS не сохраняется, после reboot вернётся DS1.')){
+      this.checked=true; return;
+    }
+  }
+  if(st && st.ase===want){ this.checked=(want===1); return; }
+  drillSend('DS'+want,'ase',want,want?'Подтверждено: DS1, автостоп включён':'ВНИМАНИЕ: DS0 временный, после reboot вернётся DS1');
+});
+if($('dtGo')) $('dtGo').onclick=function(){
+  var s=$('dt').value.trim();
+  if(!/^\d+$/.test(s)){ drillMsg('DT: введите целое число 350..1000 с шагом 50',true); return; }
+  var v=parseInt(s,10);
+  if(v<350||v>1000||((v-350)%50)!==0){ drillMsg('DT вне диапазона: 350..1000, шаг 50 мс',true); return; }
+  if(st && st.asm===v){ drillMsg('Подтверждено прошивкой: DT='+v+' мс',false); return; }
+  drillSend('DT'+v,'asm',v,'Подтверждено: DT='+v+' мс');
+};
 
 function render(j){
   $('rpm').textContent=j.rpm;
@@ -1398,6 +1539,7 @@ function render(j){
   if(typeof j.nt==='number') setVal('nt',j.nt);
   if(typeof j.nm==='number') setVal('nm',j.nm);
   setChk('auto',j.auto); setChk('rip',j.rip);
+  drillRender(j);
 
   var rv=$('rv');
   rv.min=j.rlo; rv.max=j.rhi;
@@ -1775,7 +1917,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago,aang,arpm,arev,aok,araw,aage,amov,amin,amax,esrc,stk,pblk,agl,ars,arc,amd,anr,ef,dsu,dsd,dr,dst,ftg,ftv,fper,fta,ipl,iid,stm,ase,asm,srs,dfl,er_json\n';
+  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago,aang,arpm,arev,aok,araw,aage,amov,amin,amax,esrc,stk,pblk,agl,ars,arc,amd,anr,ef,dsu,dsd,dr,dst,ftg,ftv,fper,fta,ipl,iid,stm,ase,asm,srs,dfl,cerr,er_json\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);

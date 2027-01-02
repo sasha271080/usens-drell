@@ -1,9 +1,11 @@
 Выдержка из Debug/usens.map (STM32CubeIDE 1.19.0, Debug O0, GNU Tools for STM32 13.3.1).
 Полный map не коммитится (.gitignore: Debug/), ниже — значимые строки памяти и стека.
-Сборка drell1-1.8: в DR1 PA3 задаёт отдельный cap (CL-ограниченный, не cl_from_pot/TL/TQ),
-PA2 остаётся оборотами; карта курка base→cap, полный курок=cap, отпускание → 0; рост в RUN
-плавный 1 отсчёт/мс, снижение сразу; idle_valid не сбрасывается от PA3. START/STALL/защиты
-и прежние оптимизации (телеметрия, enc_spread_pct, heap-резерв 0, стек 1328 Б) сохранены.
+Сборка drell1-1.9: DT только для stall-автостопа 350..1000 мс (шаг 50, дефолт 350),
+START-защиты фиксированные; Cfg_t v2 с миграцией v1 без смены CFG_MAGIC; DS после reboot 1;
+EA/DR сохраняются без восстановления запуска/курка/выхода, DR1 после reboot ждёт отпускания;
+безопасный interlock EA/DR/DS/DT/w; в JSON добавлен только cerr, максимум 1360+<=9 Б < 1440 Б.
+Прежние оптимизации (телеметрия, enc_spread_pct, heap-резерв 0, стек 1328 Б) сохранены.
+Сборка синхронна с usens2 drell.
 
 0x20005000                        _estack = (ORIGIN (RAM) + LENGTH (RAM))
 0x00000000                        _Min_Heap_Size = 0x0
@@ -28,10 +30,11 @@ PA2 остаётся оборотами; карта курка base→cap, по�
 
 .su (static frame) ключевых функций: telemetry 328 Б, enc_spread_pct 80 Б (было 320 Б),
 mc_task 136 Б, button_task 32 Б, drill_update 136 Б, speed_and_limits 192 Б,
-trigger_update 40 Б, process_block 168 Б. Полный .su — в build-reports/usens-drell-mc.su.
+mc_cfg_save 328 Б, cfg_load 312 Б, mc_cmd_parse 48 Б, mc_drill_settings_allowed 8 Б,
+trigger_update 40 Б, process_block 168 Б, mc_init 32 Б, mc_usb_cmd_poll 144 Б.
+Полный .su — в build-reports/usens-drell-mc.su.
 Это кадры самих функций; вложенные вызовы libc (snprintf) и прерывания в .su не входят.
 
 Монитор mc_stack_used() заливает область от _ebss до _estack (1328 Б по текущему map);
-прежняя граница _ebss+0x100 больше не резервируется под heap. Фактический максимум стека
-с libc и IRQ всё равно измеряется на стенде через поле stk; до подтверждения stk < 1328
-с заметным запасом моторные испытания под нагрузкой не проводить.
+фактический максимум стека с libc и IRQ измеряется на стенде через поле stk; до подтверждения
+stk < 1328 с заметным запасом моторные испытания под нагрузкой не проводить.

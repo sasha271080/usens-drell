@@ -116,6 +116,14 @@
 #define DRILL_I_START_DEF     700u    /* ~0.84 А: стартовый предел           */
 #define DRILL_I_CAP_MIN_DEF   0u      /* отдельный нижний предел PA3 в DR1; не CN/DF/DP; уточнить на стенде */
 #define DRILL_AUTOSTOP_MS_DEF 350u
+#define DRILL_AUTOSTOP_MS_MIN 350u
+#define DRILL_AUTOSTOP_MS_MAX 1000u
+#define DRILL_AUTOSTOP_MS_STEP 50u
+/* Коды отказа настройки EA/DR/DS/DT/w (телеметрия cerr) */
+#define MC_CMD_ERR_NONE    0u
+#define MC_CMD_ERR_RANGE   1u   /* неверный диапазон/шаг/формат */
+#define MC_CMD_ERR_UNSAFE  2u   /* мотор/выход/курок не остановлены */
+#define MC_CMD_ERR_EA_DR   3u   /* EA=PB5 несовместим с DR=1 */
 #define DRILL_EA1_SETTLE_US   150000u /* после EA1: полное окно скорости MT6701 до DR1 */
 #define DRILL_STOP_MAX_RPM    5u      /* порог стоянки для входа/выхода drill, об/мин */
 #define DRILL_STOP_CONFIRM_MS 600u    /* непрерывно низкая скорость MT6701 перед DR1 */
@@ -307,6 +315,7 @@ extern volatile uint32_t boost_time_ms;  /* BT — длительность фо
 /* --- запрос сохранения во Flash (выполняется в главном цикле) --- */
 extern volatile uint8_t  mc_cfg_save_req;
 extern volatile uint8_t  mc_cfg_reset_req;
+extern volatile uint8_t  mc_cmd_err;      /* код отказа последней настройки EA/DR/DS/DT/w (0 — нет) */
 extern volatile uint8_t  mc_trip_log_req;   /* запрос журнала аварий (EL) */
 
 /* --- диагностика: быстрый след срыва (FT) --- */
@@ -359,6 +368,7 @@ uint8_t  mc_motor_stopped(void);           /* инвертор выкл. и об
 uint8_t  mc_drill_enter_allowed(void);     /* DR1: EA1, MT6701 валиден и вал стоит */
 uint8_t  mc_drill_exit_allowed(void);      /* безопасный выход из drill-режима */
 void     mc_enc_src_set(uint8_t src);      /* EA0/EA1: 0=PB5, 1=MT6701 (на стоянке) */
+uint8_t  mc_drill_settings_allowed(void);  /* EA/DR/DS/DT/w: стоянка, выход/PB4 ВЫКЛ, курок отпущен */
 void     mc_adc_half(void);
 void     mc_adc_full(void);
 void     mc_task(void);
