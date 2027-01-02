@@ -1,15 +1,16 @@
 STM32CubeIDE 1.19.0 headless, конфигурация usens2 drell/Debug (project usens-drell/firmware), 2027-01-02.
 Команда: headless-build.bat -data <ws> -import <...\usens-drell\firmware> -cleanBuild "usens2 drell/Debug"
-Сборка drell1-1.10 синхронна с usens2 drell: исправлено EA0→EA1 — mc_ea_switch_allowed()
-не использует mc_motor_stopped() для перехода на MT6701, т.к. в EA0 PB5 может показывать
-частоту покоя курка/педали/помеху (лог 2027-01-02 05-04-44: on=0, on_sw=0, ul=1, dr=0,
-eok≈532, renc≈537, cerr=2). Проверяются mc_inverter_on==0, inverter_sw != 1, mc_duty==0,
-PB4 ВЫКЛ, drill_mode==0; mc_enc_src_set(1) сбрасывает счётчики/фильтры и требует нового
-ручного запуска. Для EA1→EA0 остаётся строгий mc_drill_settings_allowed(). Сохранены DT
-350..1000 мс (шаг 50, дефолт 350), Cfg_t v2 с миграцией v1, cerr и START-защиты (500 мс / 1.5 с).
+Сборка drell1-1.11 синхронна с usens2 drell: ограниченный holdover PB5 в RUN/STALL —
+свежая валидность 25 мс, дополнительный grace не более 5 мс (жёсткий предел 30 мс от
+последнего реального валидного фронта), устаревшая частота хранится отдельно и не
+выдаётся как валидная. Holdover не разрешает старт и не подтверждает отпускание; после
+истечения — защёлка srs=5; отпускание только по реально измеренной частоте <=650 Гц в
+течение 100 мс. В START/SETTLE потеря PB5 сразу прерывает старт. JSON/CSV/панель не
+менялись; диагностические счётчики — локально.
 
 arm-none-eabi-size usens.elf:
    text    data     bss     dec     hex filename
-  96736     792   19384  116912   1c8b0 usens.elf
+  97404     792   19416  117612   1cb6c usens.elf
 
-Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2202).
+Результат: 0 errors, 1 warning (unused variable 'pair1' в process_block, старое, mc.c:2234).
+RAM: _ebss=0x20004af0, _estack=0x20005000, свободно под стек 0x510=1296 Б.

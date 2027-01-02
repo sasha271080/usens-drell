@@ -1,40 +1,41 @@
 Выдержка из Debug/usens.map (STM32CubeIDE 1.19.0, Debug O0, GNU Tools for STM32 13.3.1).
 Полный map не коммитится (.gitignore: Debug/), ниже — значимые строки памяти и стека.
-Сборка drell1-1.10 синхронна с usens2 drell: исправление EA0→EA1 (mc_ea_switch_allowed
-не опирается на скорость PB5 в EA0; проверяются выход/PB4/ШИМ/drill_mode, затем сброс
-счётчиков и ручной запуск). Сохранены DT 350..1000 мс (шаг 50, дефолт 350), Cfg_t v2
-с миграцией v1 без смены CFG_MAGIC, DS после reboot 1, cerr (максимум 1360+<=9 Б < 1440 Б),
-heap-резерв 0, стек 1328 Б.
+Сборка drell1-1.11 синхронна с usens2 drell: ограниченный holdover PB5 в RUN/STALL —
+свежая валидность 25 мс, дополнительный grace 5 мс (итоговый жёсткий предел 30 мс от
+последнего реального валидного фронта); устаревшая частота отделена от свежей и не
+разрешает старт/отпускание; после истечения — srs=5, отпускание только по реальному
+сигналу <=650 Гц в течение 100 мс. JSON/CSV/панель не менялись. Прежние Cfg_t v2,
+DT 350..1000, cerr и защиты сохранены.
 
 0x20005000                        _estack = (ORIGIN (RAM) + LENGTH (RAM))
 0x20000000                        _Min_Heap_Size = 0x0
 0x00000400                        _Min_Stack_Size = 0x400
 
                 0x20004ad0                        . = ALIGN (0x4)
-                0x20004ad0                        _ebss = .
-                0x20004ad0                        __bss_end__ = _ebss
+                0x20004af0                        _ebss = .
+                0x20004af0                        __bss_end__ = _ebss
 
 ._user_heap_stack
-                0x20004ad0      0x400 load address (без heap)
-                0x20004ad0                        . = ALIGN (0x8)
+                0x20004af0      0x400 load address (без heap)
+                0x20004af0                        . = ALIGN (0x8)
                 [!provide]                        PROVIDE (end = .)
-                0x20004ad0                        PROVIDE (_end = .)
-                0x20004ad0                        . = (. + _Min_Heap_Size)
-                0x20004ed0                        . = (. + _Min_Stack_Size)
+                0x20004af0                        PROVIDE (_end = .)
+                0x20004af0                        . = (. + _Min_Heap_Size)
+                0x20004ef0                        . = (. + _Min_Stack_Size)
 
-Расчёт: _estack - _ebss = 0x20005000 - 0x20004ad0 = 0x530 = 1328 Б — вся свободная RAM
+Расчёт: _estack - _ebss = 0x20005000 - 0x20004af0 = 0x510 = 1296 Б — вся свободная RAM
 после .bss до вершины стека. Куча в прошивке не используется (malloc/realloc/free в коде нет),
-поэтому _Min_Heap_Size=0, а 1328 Б доступны стеку. Линкер резервирует _Min_Stack_Size=0x400
-(1024 Б); дополнительный запас сверх минимума — 0x130 = 304 Б.
+поэтому _Min_Heap_Size=0, а 1296 Б доступны стеку. Линкер резервирует _Min_Stack_Size=0x400
+(1024 Б); дополнительный запас сверх минимума — 0x110 = 272 Б.
 
 .su (static frame) ключевых функций: telemetry 328 Б, enc_spread_pct 80 Б,
-mc_task 136 Б, button_task 32 Б, drill_update 136 Б, speed_and_limits 192 Б,
-mc_cfg_save 328 Б, cfg_load 312 Б, mc_cmd_parse 48 Б, mc_drill_settings_allowed 8 Б,
-mc_settings_base_allowed 8 Б, mc_ea_switch_allowed 16 Б, trigger_update 40 Б,
-process_block 168 Б, mc_init 32 Б, mc_usb_cmd_poll 144 Б.
+mc_task 136 Б, button_task 32 Б, drill_update 144 Б (было 136 Б), speed_and_limits 192 Б,
+trigger_update 56 Б (было 40 Б), mc_trigger_edge 16 Б, mc_cfg_save 328 Б, cfg_load 312 Б,
+mc_cmd_parse 48 Б, mc_drill_settings_allowed 8 Б, mc_settings_base_allowed 8 Б,
+mc_ea_switch_allowed 16 Б, process_block 168 Б, mc_init 32 Б, mc_usb_cmd_poll 144 Б.
 Полный .su — в build-reports/usens-drell-mc.su.
 Это кадры самих функций; вложенные вызовы libc (snprintf) и прерывания в .su не входят.
 
-Монитор mc_stack_used() заливает область от _ebss до _estack (1328 Б по текущему map);
+Монитор mc_stack_used() заливает область от _ebss до _estack (1296 Б по текущему map);
 фактический максимум стека с libc и IRQ измеряется на стенде через поле stk; до подтверждения
-stk < 1328 с заметным запасом моторные испытания под нагрузкой не проводить.
+stk < 1296 с заметным запасом моторные испытания под нагрузкой не проводить.

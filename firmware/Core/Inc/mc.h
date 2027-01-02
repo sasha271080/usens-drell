@@ -98,7 +98,9 @@
 #define DRILL_F_MAP_HZ        5400u
 #define DRILL_PERIOD_MIN_US   140u
 #define DRILL_PERIOD_MAX_US   3000u
-#define DRILL_TRIG_TIMEOUT_US 25000u
+#define DRILL_TRIG_TIMEOUT_US 25000u  /* свежая валидность PB5: не более 25 мс от фронта */
+#define DRILL_TRIG_HOLDOVER_US 5000u  /* дополнительный grace только в RUN/STALL (25+5=30 мс) */
+#define DRILL_TRIG_GAP_MAX_US (DRILL_TRIG_TIMEOUT_US + DRILL_TRIG_HOLDOVER_US)
 #define DRILL_ON_DEB_US       25000u
 #define DRILL_OFF_DEB_US      25000u
 #define DRILL_RELEASE_US      100000u
